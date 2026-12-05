@@ -14,6 +14,7 @@ A fast, lightweight Windows desktop client for PostgreSQL and MongoDB, with a mo
 2. Verify library versions and APIs against official docs (docs.rs, tauri.app, ui.shadcn.com). Use a docs-lookup MCP tool such as Context7 if available. Never rely on memory for API details.
 3. Record any significant decision as a short ADR in docs/adr/ (context, decision, consequences).
 4. Ask the human when a requirement is ambiguous. Do not guess on security, data-loss or UX-defining choices.
+5. Follow the installed `ponytail` skill (smallest complete change) for coding tasks, and use `graphify-windows` when surveying codebase architecture or relationships.
 
 ## Tools to install and use
 - Rust MSVC toolchain, VS Build Tools (C++), WebView2, Node LTS, pnpm, Docker Desktop.
