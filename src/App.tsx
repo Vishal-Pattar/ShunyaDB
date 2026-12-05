@@ -1,31 +1,35 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CheckCircle2,
-  Database,
-  History,
-  Lock,
-  Moon,
-  Pencil,
-  Plug,
-  Plus,
-  Sun,
-  Trash2,
-  Unplug,
-} from "lucide-react";
-import { useEffect, useState } from "react";
+import { Command as CommandIcon, History, Menu, Moon, Plus, Sun } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
   type ConnectionInput,
-  type ConnectionProfile,
   type ConnectionTestResult,
   commands,
   type ErrorPayload,
+  type QueryResult,
+  type SchemaItem,
 } from "@/bindings";
+import { CommandPalette } from "@/components/CommandPalette";
 import { AuditLogPanel } from "@/components/connections/AuditLogPanel";
 import { ConnectionDialog } from "@/components/connections/ConnectionDialog";
+import { ConnectionSidebar } from "@/components/connections/ConnectionSidebar";
 import { ProdSafetyBanner } from "@/components/connections/ProdSafetyBanner";
+import { DestructiveConfirmDialog } from "@/components/query/DestructiveConfirmDialog";
+import { QueryWorkbench } from "@/components/query/QueryWorkbench";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionUiStore } from "@/stores/sessionStore";
 
 function formatError(err: unknown): string {
@@ -50,15 +54,48 @@ export default function App() {
     setShowAuditLog,
   } = useSessionUiStore();
 
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{
     id: string;
     result?: ConnectionTestResult;
     error?: string;
   } | null>(null);
 
+  const [selectedSchemaItem, setSelectedSchemaItem] = useState<string | null>(null);
+  const [selectedTable, setSelectedTable] = useState<{ schema: string; name: string } | null>(null);
+  const [queryText, setQueryText] = useState("SELECT 1;");
+  const [collectionName, setCollectionName] = useState("");
+  const [mongoOperation, setMongoOperation] = useState("find");
+  const [page, setPage] = useState(0);
+  const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const [pendingDestructive, setPendingDestructive] = useState<{
+    nextPage: number;
+    timeoutMs: number;
+  } | null>(null);
+  const activeQueryIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openCreateDialog();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        setShowAuditLog(!showAuditLog);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openCreateDialog, setShowAuditLog, showAuditLog]);
 
   const connectionsQuery = useQuery({
     queryKey: ["connections"],
@@ -70,10 +107,37 @@ export default function App() {
     queryFn: () => commands.getActiveSession(),
   });
 
+  const activeSession = activeSessionQuery.data ?? null;
+  const connections = connectionsQuery.data ?? [];
+  const activeProfile = activeSession
+    ? (connections.find((c) => c.id === activeSession.connectionId) ?? null)
+    : null;
+
+  const schemaQuery = useQuery({
+    queryKey: ["schema", activeSession?.connectionId],
+    queryFn: () => {
+      if (!activeSession) return Promise.resolve([]);
+      return commands.listSchemaItems(activeSession.connectionId);
+    },
+    enabled: Boolean(activeSession),
+  });
+
   const auditLogQuery = useQuery({
     queryKey: ["audit-log"],
     queryFn: () => commands.listAuditLog(50),
     enabled: showAuditLog,
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ["query-history"],
+    queryFn: () => commands.listQueryHistory(50),
+    enabled: Boolean(activeSession),
+  });
+
+  const savedQueriesQuery = useQuery({
+    queryKey: ["saved-queries"],
+    queryFn: () => commands.listSavedQueries(),
+    enabled: Boolean(activeSession),
   });
 
   const saveMutation = useMutation({
@@ -100,7 +164,17 @@ export default function App() {
 
   const connectMutation = useMutation({
     mutationFn: (id: string) => commands.connectSession(id),
-    onSuccess: async () => {
+    onSuccess: async (session) => {
+      setQueryResult(null);
+      setQueryError(null);
+      setSelectedSchemaItem(null);
+      setSelectedTable(null);
+      setPage(0);
+      setMobileSidebarOpen(false);
+      const profile = connections.find((c) => c.id === session.connectionId);
+      setQueryText(profile?.engine === "mongoDb" ? "{}" : "SELECT 1;");
+      setCollectionName("");
+      setMongoOperation("find");
       await queryClient.invalidateQueries({ queryKey: ["active-session"] });
       await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
     },
@@ -109,6 +183,10 @@ export default function App() {
   const disconnectMutation = useMutation({
     mutationFn: () => commands.disconnectSession(),
     onSuccess: async () => {
+      setQueryResult(null);
+      setQueryError(null);
+      setSelectedSchemaItem(null);
+      setSelectedTable(null);
       await queryClient.invalidateQueries({ queryKey: ["active-session"] });
     },
   });
@@ -129,35 +207,189 @@ export default function App() {
     },
   });
 
-  const activeSession = activeSessionQuery.data ?? null;
-  const connections = connectionsQuery.data ?? [];
+  const runQueryMutation = useMutation({
+    mutationFn: async (vars: {
+      nextPage: number;
+      timeoutMs: number;
+      destructiveConfirmed?: boolean;
+    }) => {
+      if (!activeSession) throw new Error("No active session");
+      const queryId = crypto.randomUUID();
+      activeQueryIdRef.current = queryId;
+      return commands.executeQuery({
+        queryId,
+        connectionId: activeSession.connectionId,
+        query: queryText,
+        collection: collectionName.trim() || null,
+        mongoOperation: activeProfile?.engine === "mongoDb" ? mongoOperation : null,
+        page: vars.nextPage,
+        pageSize: 50,
+        timeoutMs: vars.timeoutMs,
+        destructiveConfirmed: vars.destructiveConfirmed ?? false,
+      });
+    },
+    onSuccess: async (res, vars) => {
+      activeQueryIdRef.current = null;
+      setPendingDestructive(null);
+      setPage(vars.nextPage);
+      setQueryResult(res);
+      setQueryError(null);
+      await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+      await queryClient.invalidateQueries({ queryKey: ["query-history"] });
+    },
+    onError: async (err, vars) => {
+      activeQueryIdRef.current = null;
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { code?: unknown }).code === "DESTRUCTIVE_CONFIRMATION_REQUIRED"
+      ) {
+        setPendingDestructive({ nextPage: vars.nextPage, timeoutMs: vars.timeoutMs });
+        setQueryError(null);
+      } else {
+        setQueryError(formatError(err));
+      }
+      await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+    },
+  });
+
+  const handleSelectSchemaItem = (item: SchemaItem) => {
+    const fullName =
+      item.kind === "collection" || item.schema === "main"
+        ? item.name
+        : `${item.schema}.${item.name}`;
+    setSelectedSchemaItem(fullName);
+    setMobileSidebarOpen(false);
+    if (item.kind === "collection") {
+      setSelectedTable(null);
+      setCollectionName(item.name);
+      setQueryText("{}");
+    } else {
+      setSelectedTable({ schema: item.schema, name: item.name });
+      setQueryText(`SELECT * FROM ${fullName} LIMIT 100;`);
+    }
+  };
+
+  const sidebarNode = (
+    <ConnectionSidebar
+      connections={connections}
+      isLoading={connectionsQuery.isLoading}
+      errorMessage={connectionsQuery.isError ? formatError(connectionsQuery.error) : null}
+      activeSession={activeSession}
+      schemaItems={schemaQuery.data ?? []}
+      schemaLoading={schemaQuery.isLoading}
+      schemaError={schemaQuery.isError ? formatError(schemaQuery.error) : null}
+      selectedSchemaItem={selectedSchemaItem}
+      testFeedback={testFeedback}
+      isConnecting={connectMutation.isPending}
+      onNewConnection={openCreateDialog}
+      onConnect={(id) => void connectMutation.mutateAsync(id)}
+      onDisconnect={() => void disconnectMutation.mutateAsync()}
+      onTest={(id) => void testMutation.mutateAsync(id)}
+      onEdit={openEditDialog}
+      onDelete={(id) => void deleteMutation.mutateAsync(id)}
+      onRefreshSchema={() => void schemaQuery.refetch()}
+      onSelectSchemaItem={handleSelectSchemaItem}
+    />
+  );
 
   return (
-    <main className="min-h-screen bg-background text-foreground flex flex-col">
-      <header className="h-11 border-b border-border px-4 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Database className="size-4 text-primary" />
+    <main className="h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col">
+      {/* Top Workbench Bar */}
+      <header className="h-11 shrink-0 border-b border-border bg-sidebar px-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+            <SheetTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="md:hidden size-8"
+                aria-label="Open connections sidebar"
+              >
+                <Menu className="size-4" />
+              </Button>
+            </SheetTrigger>
+            <SheetContent side="left" className="w-[320px] p-0 flex flex-col">
+              <SheetHeader className="sr-only">
+                <SheetTitle>Connections &amp; Explorer</SheetTitle>
+                <SheetDescription>Manage connections and browse schemas</SheetDescription>
+              </SheetHeader>
+              {sidebarNode}
+            </SheetContent>
+          </Sheet>
+
           <span className="text-sm font-semibold tracking-tight">ShunyaDB</span>
-          <Badge variant="secondary" className="font-mono text-[11px]">
-            Phase 1
-          </Badge>
+          {activeSession ? (
+            <Badge
+              variant="outline"
+              className="font-mono text-[11px] hidden sm:inline-flex gap-1.5"
+            >
+              <span
+                className={`size-1.5 rounded-full ${
+                  activeSession.environment === "prod"
+                    ? "bg-destructive"
+                    : activeSession.environment === "staging"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                }`}
+              />
+              {activeSession.connectionName}
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="font-mono text-[10px] hidden sm:inline-flex">
+              v0.1.0
+            </Badge>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <Button
-            variant={showAuditLog ? "default" : "ghost"}
+            variant="outline"
             size="sm"
-            onClick={() => setShowAuditLog(!showAuditLog)}
+            className="h-7 text-xs"
+            onClick={() => setPaletteOpen(true)}
           >
-            <History className="size-3.5" />
-            Audit Log
+            <CommandIcon className="size-3.5" />
+            <span className="hidden sm:inline">Commands</span>
+            <kbd className="hidden sm:inline ml-1 rounded bg-muted px-1 text-[10px] font-mono">
+              Ctrl+K
+            </kbd>
           </Button>
-          <Button variant="ghost" size="icon" aria-label="Toggle color theme" onClick={toggleDark}>
-            {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </Button>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={showAuditLog ? "default" : "ghost"}
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => setShowAuditLog(!showAuditLog)}
+              >
+                <History className="size-3.5" />
+                <span className="hidden sm:inline">Audit Log</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Audit Log (Ctrl+Shift+L)</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                aria-label="Toggle color theme"
+                onClick={toggleDark}
+              >
+                {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Toggle {dark ? "Light" : "Dark"} Theme</TooltipContent>
+          </Tooltip>
         </div>
       </header>
 
+      {/* Prod / Staging Safety Banner */}
       {activeSession && (
         <ProdSafetyBanner
           session={activeSession}
@@ -171,201 +403,123 @@ export default function App() {
         />
       )}
 
-      <div className="flex-1 grid grid-cols-1 md:grid-cols-[320px_1fr]">
-        <aside className="border-r border-border p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Connections
-            </h2>
-            <Button size="sm" onClick={openCreateDialog}>
-              <Plus className="size-3.5" />
-              New
-            </Button>
-          </div>
+      {/* Main Resizable Split Workbench */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <ResizablePanelGroup orientation="horizontal" className="flex-1 min-h-0">
+          <ResizablePanel
+            defaultSize="24%"
+            minSize="18%"
+            maxSize="38%"
+            className="hidden md:flex flex-col min-h-0 bg-sidebar"
+          >
+            {sidebarNode}
+          </ResizablePanel>
 
-          {connectionsQuery.isLoading && (
-            <p className="text-xs text-muted-foreground">Loading connections...</p>
-          )}
+          <ResizableHandle withHandle className="hidden md:flex" />
 
-          {connectionsQuery.isError && (
-            <div className="rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive">
-              {formatError(connectionsQuery.error)}
-            </div>
-          )}
-
-          {!connectionsQuery.isLoading && connections.length === 0 && (
-            <div className="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-              No saved connections yet. Click <strong>New</strong> to add SQLite, PostgreSQL, or
-              MongoDB.
-            </div>
-          )}
-
-          <div className="space-y-2">
-            {connections.map((conn: ConnectionProfile) => {
-              const isActive = activeSession?.connectionId === conn.id;
-              return (
-                <div
-                  key={conn.id}
-                  className={`rounded-md border p-3 text-xs space-y-2 transition-colors ${
-                    isActive ? "border-primary bg-accent/40" : "border-border bg-card"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-medium truncate flex items-center gap-1.5">
-                        {conn.environment === "prod" && (
-                          <Lock className="size-3 text-destructive shrink-0" />
-                        )}
-                        <span className="truncate">{conn.name}</span>
-                      </div>
-                      <div className="text-muted-foreground font-mono truncate mt-0.5">
-                        {conn.engine === "sqlite"
-                          ? conn.database
-                          : `${conn.host}:${conn.port}/${conn.database}`}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {conn.engine}
-                      </Badge>
-                      <Badge
-                        variant={conn.environment === "prod" ? "destructive" : "secondary"}
-                        className="uppercase text-[10px]"
-                      >
-                        {conn.environment}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  {testFeedback?.id === conn.id && (
-                    <div
-                      className={`rounded px-2 py-1 text-[11px] ${
-                        testFeedback.result?.ok
-                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                          : "bg-destructive/15 text-destructive"
-                      }`}
-                    >
-                      {testFeedback.result
-                        ? `${testFeedback.result.message} (${testFeedback.result.latencyMs}ms)`
-                        : testFeedback.error}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between gap-1 pt-1">
-                    <div className="flex items-center gap-1">
-                      {isActive ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void disconnectMutation.mutateAsync()}
-                        >
-                          <Unplug className="size-3" />
-                          Disconnect
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          onClick={() => void connectMutation.mutateAsync(conn.id)}
-                          disabled={connectMutation.isPending}
-                        >
-                          <Plug className="size-3" />
-                          Connect
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={testMutation.isPending}
-                        onClick={() => void testMutation.mutateAsync(conn.id)}
-                      >
-                        <CheckCircle2 className="size-3" />
-                        Test
+          <ResizablePanel defaultSize="76%" minSize="40%" className="flex flex-col min-h-0">
+            {activeSession && activeProfile ? (
+              <QueryWorkbench
+                session={activeSession}
+                engine={activeProfile.engine}
+                dark={dark}
+                queryText={queryText}
+                collectionName={collectionName}
+                mongoOperation={mongoOperation}
+                selectedTable={selectedTable}
+                page={page}
+                isRunning={runQueryMutation.isPending}
+                result={queryResult}
+                errorMessage={queryError}
+                history={historyQuery.data ?? []}
+                savedQueries={savedQueriesQuery.data ?? []}
+                historyLoading={historyQuery.isLoading || savedQueriesQuery.isLoading}
+                onQueryTextChange={setQueryText}
+                onCollectionNameChange={setCollectionName}
+                onMongoOperationChange={setMongoOperation}
+                onRun={(nextPage, timeoutMs) =>
+                  void runQueryMutation.mutate({ nextPage, timeoutMs })
+                }
+                onCancel={() => {
+                  const qid = activeQueryIdRef.current;
+                  if (qid) void commands.cancelQuery(qid);
+                }}
+                onSaveQuery={async (name) => {
+                  await commands.saveQueryItem({
+                    id: null,
+                    name,
+                    engine: activeProfile.engine,
+                    queryText,
+                    collection: collectionName.trim() || null,
+                  });
+                  await queryClient.invalidateQueries({ queryKey: ["saved-queries"] });
+                }}
+                onDeleteSavedQuery={async (id) => {
+                  await commands.deleteSavedQuery(id);
+                  await queryClient.invalidateQueries({ queryKey: ["saved-queries"] });
+                }}
+                onInlineSave={async (column, newValue, pkColumn, pkValue) => {
+                  if (!selectedTable) return;
+                  await commands.updateCell({
+                    connectionId: activeSession.connectionId,
+                    schema: selectedTable.schema,
+                    table: selectedTable.name,
+                    column,
+                    newValue,
+                    pkColumn,
+                    pkValue,
+                  });
+                  void runQueryMutation.mutate({ nextPage: page, timeoutMs: 15_000 });
+                }}
+              />
+            ) : (
+              <div className="h-full flex items-center justify-center p-6">
+                <Card className="w-full max-w-md">
+                  <CardHeader>
+                    <CardTitle className="text-base">Welcome to ShunyaDB</CardTitle>
+                    <CardDescription>
+                      Connect to a saved profile or create a new SQLite, PostgreSQL, or MongoDB
+                      connection.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" onClick={openCreateDialog}>
+                        <Plus className="size-3.5" />
+                        New Connection
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setPaletteOpen(true)}>
+                        <CommandIcon className="size-3.5" />
+                        Command Palette (Ctrl+K)
                       </Button>
                     </div>
-
-                    <div className="flex items-center gap-0.5">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`Edit ${conn.name}`}
-                        onClick={() => openEditDialog(conn)}
-                      >
-                        <Pencil className="size-3.5" />
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`Delete ${conn.name}`}
-                        onClick={() => void deleteMutation.mutateAsync(conn.id)}
-                      >
-                        <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
-
-        <section className="p-6 space-y-6">
-          {showAuditLog ? (
-            <Card>
-              <CardHeader>
-                <CardTitle>Local Audit Log</CardTitle>
-                <CardDescription>
-                  Every executed statement and safety transition is recorded locally in SQLite
-                  (never secrets or result data).
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <AuditLogPanel
-                  entries={auditLogQuery.data ?? []}
-                  isLoading={auditLogQuery.isLoading}
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <Card>
-              <CardHeader>
-                <CardTitle>
-                  {activeSession
-                    ? `Active Session: ${activeSession.connectionName}`
-                    : "No Active Session"}
-                </CardTitle>
-                <CardDescription>
-                  {activeSession
-                    ? "Production safety and statement classification are enforced in the Rust backend."
-                    : "Select a saved connection on the left or create a new SQLite, PostgreSQL, or MongoDB profile."}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground space-y-2">
-                {activeSession ? (
-                  <div className="grid grid-cols-2 gap-3 max-w-md font-mono">
-                    <div className="rounded border border-border p-2.5">
-                      <div className="text-[11px] text-muted-foreground">Environment</div>
-                      <div className="text-foreground font-semibold uppercase mt-0.5">
-                        {activeSession.environment}
-                      </div>
-                    </div>
-                    <div className="rounded border border-border p-2.5">
-                      <div className="text-[11px] text-muted-foreground">Write Mode</div>
-                      <div className="text-foreground font-semibold mt-0.5">
-                        {activeSession.isReadOnly ? "Read-Only (Locked)" : "Read / Write"}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <p>
-                    Passwords and connection URIs are stored exclusively in{" "}
-                    <strong>Windows Credential Manager</strong> via <code>keyring</code>.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          )}
-        </section>
+                    <p>
+                      Credentials are stored in <strong>Windows Credential Manager</strong>, and{" "}
+                      <code>prod</code> connections default to read-only enforced in Rust.
+                    </p>
+                  </CardContent>
+                </Card>
+              </div>
+            )}
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
+
+      {/* Audit Log Slide-Over Sheet */}
+      <Sheet open={showAuditLog} onOpenChange={setShowAuditLog}>
+        <SheetContent side="right" className="w-full sm:max-w-2xl p-5 flex flex-col">
+          <SheetHeader>
+            <SheetTitle>Local Audit Log</SheetTitle>
+            <SheetDescription>
+              Every executed statement and safety transition is recorded locally in SQLite (never
+              secrets or result data).
+            </SheetDescription>
+          </SheetHeader>
+          <ScrollArea className="flex-1 mt-4 pr-2">
+            <AuditLogPanel entries={auditLogQuery.data ?? []} isLoading={auditLogQuery.isLoading} />
+          </ScrollArea>
+        </SheetContent>
+      </Sheet>
 
       <ConnectionDialog
         open={dialogOpen}
@@ -376,6 +530,36 @@ export default function App() {
         onSave={async (input) => {
           await saveMutation.mutateAsync(input);
         }}
+      />
+
+      <DestructiveConfirmDialog
+        open={Boolean(pendingDestructive)}
+        statementPreview={
+          activeProfile?.engine === "mongoDb"
+            ? `${mongoOperation} on ${collectionName || "<collection>"}: ${queryText}`
+            : queryText
+        }
+        isExecuting={runQueryMutation.isPending}
+        onCancel={() => setPendingDestructive(null)}
+        onConfirm={() => {
+          if (!pendingDestructive) return;
+          void runQueryMutation.mutate({
+            nextPage: pendingDestructive.nextPage,
+            timeoutMs: pendingDestructive.timeoutMs,
+            destructiveConfirmed: true,
+          });
+        }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        connections={connections}
+        dark={dark}
+        onConnect={(id) => void connectMutation.mutateAsync(id)}
+        onNewConnection={openCreateDialog}
+        onToggleAuditLog={() => setShowAuditLog(!showAuditLog)}
+        onToggleTheme={toggleDark}
       />
     </main>
   );

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import App from "./App";
 
 vi.mock("@/bindings", () => ({
@@ -30,18 +31,31 @@ vi.mock("@/bindings", () => ({
       prodWritesUnlocked: false,
     }),
     listAuditLog: vi.fn().mockResolvedValue([]),
+    listSchemaItems: vi
+      .fn()
+      .mockResolvedValue([{ schema: "public", name: "events", kind: "table" }]),
+    executeQuery: vi.fn(),
+    cancelQuery: vi.fn(),
+    listQueryHistory: vi.fn().mockResolvedValue([]),
+    listSavedQueries: vi.fn().mockResolvedValue([]),
   },
 }));
 
 describe("App", () => {
-  it("renders saved connections and persistent prod read-only banner", async () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders saved connections, prod banner, and opens Command Palette on Ctrl+K", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
 
     render(
       <QueryClientProvider client={queryClient}>
-        <App />
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
       </QueryClientProvider>,
     );
 
@@ -49,5 +63,12 @@ describe("App", () => {
       expect(screen.getAllByText("Prod Analytics").length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getByText("Read-Only Enforced")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText("Type a command or connection name..."),
+      ).toBeInTheDocument();
+    });
   });
 });

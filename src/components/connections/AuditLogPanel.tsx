@@ -1,5 +1,13 @@
 import type { AuditEntry } from "@/bindings";
 import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 interface AuditLogPanelProps {
   entries: AuditEntry[];
@@ -20,40 +28,40 @@ export function AuditLogPanel({ entries, isLoading }: AuditLogPanelProps) {
   }
 
   return (
-    <div className="overflow-x-auto rounded-md border border-border">
-      <table className="w-full text-left text-xs">
-        <thead className="border-b border-border bg-muted/50 text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Timestamp (UTC)</th>
-            <th className="px-3 py-2 font-medium">Connection</th>
-            <th className="px-3 py-2 font-medium">Env</th>
-            <th className="px-3 py-2 font-medium">Kind</th>
-            <th className="px-3 py-2 font-medium">Statement</th>
-            <th className="px-3 py-2 font-medium">Status</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-border font-mono">
+    <div className="rounded-md border border-border">
+      <Table className="text-xs">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Timestamp (UTC)</TableHead>
+            <TableHead>Connection</TableHead>
+            <TableHead>Env</TableHead>
+            <TableHead>Kind</TableHead>
+            <TableHead>Statement</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody className="font-mono">
           {entries.map((entry) => (
-            <tr key={entry.id} className="hover:bg-muted/30">
-              <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground">
+            <TableRow key={entry.id}>
+              <TableCell className="whitespace-nowrap text-muted-foreground">
                 {entry.timestampUtc.replace("T", " ").slice(0, 19)}
-              </td>
-              <td className="px-3 py-1.5 font-sans font-medium">{entry.connectionName}</td>
-              <td className="px-3 py-1.5">
+              </TableCell>
+              <TableCell className="font-sans font-medium">{entry.connectionName}</TableCell>
+              <TableCell>
                 <Badge
                   variant={entry.environment === "prod" ? "destructive" : "secondary"}
                   className="uppercase"
                 >
                   {entry.environment}
                 </Badge>
-              </td>
-              <td className="px-3 py-1.5">{entry.statementKind}</td>
-              <td className="px-3 py-1.5 max-w-xs truncate">{entry.statementPreview}</td>
-              <td className="px-3 py-1.5">{entry.status}</td>
-            </tr>
+              </TableCell>
+              <TableCell>{entry.statementKind}</TableCell>
+              <TableCell className="max-w-xs truncate">{entry.statementPreview}</TableCell>
+              <TableCell>{entry.status}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   );
 }
