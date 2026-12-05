@@ -147,7 +147,10 @@ pub fn classify_mongo(operation: &str) -> StatementKind {
         | "distinct"
         | "listcollections"
         | "ping" => StatementKind::Read,
-        "drop" | "dropcollection" | "dropdatabase" | "deletemany" => StatementKind::Destructive,
+        "replaceone" => StatementKind::Write,
+        "drop" | "dropcollection" | "dropdatabase" | "deleteone" | "deletemany" => {
+            StatementKind::Destructive
+        }
         _ => StatementKind::Write,
     }
 }
@@ -212,6 +215,8 @@ mod tests {
         assert_eq!(classify_mongo("find"), StatementKind::Read);
         assert_eq!(classify_mongo("aggregate"), StatementKind::Read);
         assert_eq!(classify_mongo("insertOne"), StatementKind::Write);
+        assert_eq!(classify_mongo("replaceOne"), StatementKind::Write);
+        assert_eq!(classify_mongo("deleteOne"), StatementKind::Destructive);
         assert_eq!(classify_mongo("deleteMany"), StatementKind::Destructive);
         assert_eq!(classify_mongo("drop"), StatementKind::Destructive);
     }

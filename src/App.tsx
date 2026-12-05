@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Command as CommandIcon, History, Menu, Moon, Plus, Sun } from "lucide-react";
+import { Command as CommandIcon, Menu, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type ConnectionInput,
@@ -29,7 +29,6 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionUiStore } from "@/stores/sessionStore";
 
 function formatError(err: unknown): string {
@@ -38,6 +37,16 @@ function formatError(err: unknown): string {
     return `${payload.code}: ${payload.message}`;
   }
   return err instanceof Error ? err.message : "Unexpected error";
+}
+
+interface QueryExecution {
+  nextPage: number;
+  timeoutMs: number;
+  destructiveConfirmed?: boolean;
+  queryText?: string;
+  collection?: string | null;
+  mongoOperation?: string | null;
+  refreshQuery?: string;
 }
 
 export default function App() {
@@ -70,10 +79,7 @@ export default function App() {
   const [page, setPage] = useState(0);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
-  const [pendingDestructive, setPendingDestructive] = useState<{
-    nextPage: number;
-    timeoutMs: number;
-  } | null>(null);
+  const [pendingDestructive, setPendingDestructive] = useState<QueryExecution | null>(null);
   const activeQueryIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -131,12 +137,6 @@ export default function App() {
   const historyQuery = useQuery({
     queryKey: ["query-history"],
     queryFn: () => commands.listQueryHistory(50),
-    enabled: Boolean(activeSession),
-  });
-
-  const savedQueriesQuery = useQuery({
-    queryKey: ["saved-queries"],
-    queryFn: () => commands.listSavedQueries(),
     enabled: Boolean(activeSession),
   });
 
@@ -208,20 +208,21 @@ export default function App() {
   });
 
   const runQueryMutation = useMutation({
-    mutationFn: async (vars: {
-      nextPage: number;
-      timeoutMs: number;
-      destructiveConfirmed?: boolean;
-    }) => {
+    mutationFn: async (vars: QueryExecution) => {
       if (!activeSession) throw new Error("No active session");
       const queryId = crypto.randomUUID();
       activeQueryIdRef.current = queryId;
       return commands.executeQuery({
         queryId,
         connectionId: activeSession.connectionId,
-        query: queryText,
-        collection: collectionName.trim() || null,
-        mongoOperation: activeProfile?.engine === "mongoDb" ? mongoOperation : null,
+        query: vars.queryText ?? queryText,
+        collection: vars.collection !== undefined ? vars.collection : collectionName.trim() || null,
+        mongoOperation:
+          vars.mongoOperation !== undefined
+            ? vars.mongoOperation
+            : activeProfile?.engine === "mongoDb"
+              ? mongoOperation
+              : null,
         page: vars.nextPage,
         pageSize: 50,
         timeoutMs: vars.timeoutMs,
@@ -234,6 +235,34 @@ export default function App() {
       setPage(vars.nextPage);
       setQueryResult(res);
       setQueryError(null);
+      if (
+        activeSession &&
+        vars.collection &&
+        vars.refreshQuery !== undefined &&
+        ["insertOne", "replaceOne", "deleteOne"].includes(vars.mongoOperation ?? "")
+      ) {
+        const refreshId = crypto.randomUUID();
+        activeQueryIdRef.current = refreshId;
+        try {
+          const refreshed = await commands.executeQuery({
+            queryId: refreshId,
+            connectionId: activeSession.connectionId,
+            query: vars.refreshQuery,
+            collection: vars.collection,
+            mongoOperation: "find",
+            page: 0,
+            pageSize: 50,
+            timeoutMs: vars.timeoutMs,
+            destructiveConfirmed: false,
+          });
+          setQueryResult(refreshed);
+          setPage(0);
+        } catch (err) {
+          setQueryError(formatError(err));
+        } finally {
+          activeQueryIdRef.current = null;
+        }
+      }
       await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
       await queryClient.invalidateQueries({ queryKey: ["query-history"] });
     },
@@ -245,7 +274,7 @@ export default function App() {
         "code" in err &&
         (err as { code?: unknown }).code === "DESTRUCTIVE_CONFIRMATION_REQUIRED"
       ) {
-        setPendingDestructive({ nextPage: vars.nextPage, timeoutMs: vars.timeoutMs });
+        setPendingDestructive(vars);
         setQueryError(null);
       } else {
         setQueryError(formatError(err));
@@ -254,20 +283,34 @@ export default function App() {
     },
   });
 
-  const handleSelectSchemaItem = (item: SchemaItem) => {
+  const handleSelectSchemaItem = (item: SchemaItem, preview = false) => {
     const fullName =
       item.kind === "collection" || item.schema === "main"
         ? item.name
         : `${item.schema}.${item.name}`;
+    const isCollection = item.kind === "collection";
+    const nextQuery = isCollection ? "{}" : `SELECT * FROM ${fullName} LIMIT 100;`;
     setSelectedSchemaItem(fullName);
     setMobileSidebarOpen(false);
-    if (item.kind === "collection") {
+    if (isCollection) {
       setSelectedTable(null);
       setCollectionName(item.name);
-      setQueryText("{}");
+      setMongoOperation("find");
     } else {
       setSelectedTable({ schema: item.schema, name: item.name });
-      setQueryText(`SELECT * FROM ${fullName} LIMIT 100;`);
+      setCollectionName("");
+    }
+    setQueryText(nextQuery);
+
+    if (preview) {
+      setQueryError(null);
+      runQueryMutation.mutate({
+        nextPage: 0,
+        timeoutMs: 15_000,
+        queryText: nextQuery,
+        collection: isCollection ? item.name : null,
+        mongoOperation: isCollection ? "find" : null,
+      });
     }
   };
 
@@ -277,6 +320,8 @@ export default function App() {
       isLoading={connectionsQuery.isLoading}
       errorMessage={connectionsQuery.isError ? formatError(connectionsQuery.error) : null}
       activeSession={activeSession}
+      dark={dark}
+      showAuditLog={showAuditLog}
       schemaItems={schemaQuery.data ?? []}
       schemaLoading={schemaQuery.isLoading}
       schemaError={schemaQuery.isError ? formatError(schemaQuery.error) : null}
@@ -291,23 +336,26 @@ export default function App() {
       onDelete={(id) => void deleteMutation.mutateAsync(id)}
       onRefreshSchema={() => void schemaQuery.refetch()}
       onSelectSchemaItem={handleSelectSchemaItem}
+      onOpenSchemaItem={(item) => handleSelectSchemaItem(item, true)}
+      onToggleTheme={toggleDark}
+      onToggleAuditLog={() => setShowAuditLog(!showAuditLog)}
     />
   );
 
   return (
     <main className="h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col">
       {/* Top Workbench Bar */}
-      <header className="h-11 shrink-0 border-b border-border bg-sidebar px-3 flex items-center justify-between gap-2">
+      <header className="min-h-14 shrink-0 border-b border-sidebar-border bg-sidebar px-4 py-2 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
             <SheetTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon"
-                className="md:hidden size-8"
+                className="md:hidden size-10"
                 aria-label="Open connections sidebar"
               >
-                <Menu className="size-4" />
+                <Menu className="size-5" />
               </Button>
             </SheetTrigger>
             <SheetContent side="left" className="w-[320px] p-0 flex flex-col">
@@ -319,11 +367,17 @@ export default function App() {
             </SheetContent>
           </Sheet>
 
-          <span className="text-sm font-semibold tracking-tight">ShunyaDB</span>
+          <span className="text-base font-semibold tracking-tight">ShunyaDB</span>
           {activeSession ? (
             <Badge
-              variant="outline"
-              className="font-mono text-[11px] hidden sm:inline-flex gap-1.5"
+              variant={
+                activeSession.environment === "prod"
+                  ? "destructive"
+                  : activeSession.environment === "staging"
+                    ? "warning"
+                    : "success"
+              }
+              className="font-mono text-sm hidden sm:inline-flex gap-2 px-2.5 py-1"
             >
               <span
                 className={`size-1.5 rounded-full ${
@@ -334,10 +388,10 @@ export default function App() {
                       : "bg-emerald-500"
                 }`}
               />
-              {activeSession.connectionName}
+              {activeSession.environment.toUpperCase()}
             </Badge>
           ) : (
-            <Badge variant="secondary" className="font-mono text-[10px] hidden sm:inline-flex">
+            <Badge variant="secondary" className="font-mono text-xs hidden sm:inline-flex">
               v0.1.0
             </Badge>
           )}
@@ -347,45 +401,16 @@ export default function App() {
           <Button
             variant="outline"
             size="sm"
-            className="h-7 text-xs"
+            className="h-9 text-sm"
+            aria-label="Open command palette"
             onClick={() => setPaletteOpen(true)}
           >
-            <CommandIcon className="size-3.5" />
+            <CommandIcon data-icon="inline-start" />
             <span className="hidden sm:inline">Commands</span>
-            <kbd className="hidden sm:inline ml-1 rounded bg-muted px-1 text-[10px] font-mono">
+            <kbd className="hidden sm:inline ml-1 rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
               Ctrl+K
             </kbd>
           </Button>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant={showAuditLog ? "default" : "ghost"}
-                size="sm"
-                className="h-7 text-xs"
-                onClick={() => setShowAuditLog(!showAuditLog)}
-              >
-                <History className="size-3.5" />
-                <span className="hidden sm:inline">Audit Log</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Audit Log (Ctrl+Shift+L)</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                aria-label="Toggle color theme"
-                onClick={toggleDark}
-              >
-                {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Toggle {dark ? "Light" : "Dark"} Theme</TooltipContent>
-          </Tooltip>
         </div>
       </header>
 
@@ -432,31 +457,26 @@ export default function App() {
                 result={queryResult}
                 errorMessage={queryError}
                 history={historyQuery.data ?? []}
-                savedQueries={savedQueriesQuery.data ?? []}
-                historyLoading={historyQuery.isLoading || savedQueriesQuery.isLoading}
+                historyLoading={historyQuery.isLoading}
                 onQueryTextChange={setQueryText}
                 onCollectionNameChange={setCollectionName}
                 onMongoOperationChange={setMongoOperation}
                 onRun={(nextPage, timeoutMs) =>
                   void runQueryMutation.mutate({ nextPage, timeoutMs })
                 }
+                onMongoDocumentAction={(operation, actionQuery) =>
+                  void runQueryMutation.mutate({
+                    nextPage: 0,
+                    timeoutMs: 15_000,
+                    queryText: actionQuery,
+                    collection: collectionName,
+                    mongoOperation: operation,
+                    refreshQuery: queryText,
+                  })
+                }
                 onCancel={() => {
                   const qid = activeQueryIdRef.current;
                   if (qid) void commands.cancelQuery(qid);
-                }}
-                onSaveQuery={async (name) => {
-                  await commands.saveQueryItem({
-                    id: null,
-                    name,
-                    engine: activeProfile.engine,
-                    queryText,
-                    collection: collectionName.trim() || null,
-                  });
-                  await queryClient.invalidateQueries({ queryKey: ["saved-queries"] });
-                }}
-                onDeleteSavedQuery={async (id) => {
-                  await commands.deleteSavedQuery(id);
-                  await queryClient.invalidateQueries({ queryKey: ["saved-queries"] });
                 }}
                 onInlineSave={async (column, newValue, pkColumn, pkValue) => {
                   if (!selectedTable) return;
@@ -474,22 +494,22 @@ export default function App() {
               />
             ) : (
               <div className="h-full flex items-center justify-center p-6">
-                <Card className="w-full max-w-md">
+                <Card className="w-full max-w-lg border-border shadow-lg">
                   <CardHeader>
-                    <CardTitle className="text-base">Welcome to ShunyaDB</CardTitle>
-                    <CardDescription>
+                    <CardTitle className="text-xl">Start with a connection</CardTitle>
+                    <CardDescription className="text-base leading-relaxed">
                       Connect to a saved profile or create a new SQLite, PostgreSQL, or MongoDB
                       connection.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="space-y-3 text-xs text-muted-foreground">
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" onClick={openCreateDialog}>
-                        <Plus className="size-3.5" />
+                  <CardContent className="space-y-4 text-sm text-muted-foreground">
+                    <div className="flex flex-wrap gap-3">
+                      <Button size="default" onClick={openCreateDialog}>
+                        <Plus data-icon="inline-start" />
                         New Connection
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => setPaletteOpen(true)}>
-                        <CommandIcon className="size-3.5" />
+                      <Button size="default" variant="outline" onClick={() => setPaletteOpen(true)}>
+                        <CommandIcon data-icon="inline-start" />
                         Command Palette (Ctrl+K)
                       </Button>
                     </div>
@@ -535,19 +555,16 @@ export default function App() {
       <DestructiveConfirmDialog
         open={Boolean(pendingDestructive)}
         statementPreview={
+          (pendingDestructive?.mongoOperation ?? mongoOperation) !== null &&
           activeProfile?.engine === "mongoDb"
-            ? `${mongoOperation} on ${collectionName || "<collection>"}: ${queryText}`
-            : queryText
+            ? `${pendingDestructive?.mongoOperation ?? mongoOperation} on ${pendingDestructive?.collection ?? (collectionName || "<collection>")}: ${pendingDestructive?.queryText ?? queryText}`
+            : (pendingDestructive?.queryText ?? queryText)
         }
         isExecuting={runQueryMutation.isPending}
         onCancel={() => setPendingDestructive(null)}
         onConfirm={() => {
           if (!pendingDestructive) return;
-          void runQueryMutation.mutate({
-            nextPage: pendingDestructive.nextPage,
-            timeoutMs: pendingDestructive.timeoutMs,
-            destructiveConfirmed: true,
-          });
+          void runQueryMutation.mutate({ ...pendingDestructive, destructiveConfirmed: true });
         }}
       />
 

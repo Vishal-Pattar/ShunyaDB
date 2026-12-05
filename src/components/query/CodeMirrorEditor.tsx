@@ -10,6 +10,7 @@ interface CodeMirrorEditorProps {
   engine: DatabaseEngine;
   dark: boolean;
   onChange: (val: string) => void;
+  onSaveShortcut: () => void;
   onExecuteShortcut: () => void;
 }
 
@@ -37,6 +38,7 @@ export default function CodeMirrorEditor({
   engine,
   dark,
   onChange,
+  onSaveShortcut,
   onExecuteShortcut,
 }: CodeMirrorEditorProps) {
   const extensions = useMemo(() => {
@@ -44,6 +46,13 @@ export default function CodeMirrorEditor({
       engine === "mongoDb" ? json() : sql({ dialect: engine === "postgres" ? PostgreSQL : SQLite });
 
     const runKeymap = keymap.of([
+      {
+        key: "Mod-s",
+        run: () => {
+          onSaveShortcut();
+          return true;
+        },
+      },
       {
         key: "Mod-Enter",
         run: () => {
@@ -54,7 +63,7 @@ export default function CodeMirrorEditor({
     ]);
 
     return [shunyaSurfaceTheme, langExt, runKeymap];
-  }, [engine, onExecuteShortcut]);
+  }, [engine, onExecuteShortcut, onSaveShortcut]);
 
   return (
     <div className="h-full w-full overflow-hidden bg-card/40 [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto">

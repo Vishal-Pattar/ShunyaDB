@@ -34,14 +34,14 @@ export function ProdSafetyBanner({
       <>
         <div
           role="status"
-          className="border-b border-destructive/40 bg-destructive/15 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          className="border-b-2 border-destructive/60 bg-destructive/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm shrink-0"
         >
           <div className="flex items-center gap-2 text-destructive font-medium">
-            <ShieldAlert className="size-3.5 shrink-0" />
+            <ShieldAlert className="size-5 shrink-0" />
             <span>
               PRODUCTION: <span className="font-mono">{session.connectionName}</span>
             </span>
-            <Badge variant="destructive" className="font-mono uppercase text-[10px]">
+            <Badge variant="destructive" className="font-mono uppercase text-xs px-2 py-1">
               {session.isReadOnly ? "Read-Only Enforced" : "Writes Unlocked (Session)"}
             </Badge>
           </div>
@@ -51,22 +51,22 @@ export function ProdSafetyBanner({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-6 px-2 text-xs"
+                className="h-9 px-3 text-sm"
                 disabled={isMutating}
                 onClick={() => setConfirmOpen(true)}
               >
-                <Unlock className="size-3" />
+                <Unlock data-icon="inline-start" />
                 Unlock Writes
               </Button>
             ) : (
               <Button
                 size="sm"
                 variant="outline"
-                className="h-6 px-2 text-xs"
+                className="h-9 px-3 text-sm"
                 disabled={isMutating}
                 onClick={() => void onLockWrites(session.connectionId)}
               >
-                <Lock className="size-3" />
+                <Lock data-icon="inline-start" />
                 Re-lock Read-Only
               </Button>
             )}
@@ -108,12 +108,12 @@ export function ProdSafetyBanner({
     return (
       <div
         role="status"
-        className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 flex items-center justify-between text-xs shrink-0"
+        className="border-b border-amber-500/50 bg-amber-500/10 px-4 py-2 flex items-center justify-between text-sm shrink-0"
       >
         <span className="font-medium text-amber-500">
           STAGING: <span className="font-mono">{session.connectionName}</span>
         </span>
-        <Badge variant="outline" className="font-mono uppercase text-[10px]">
+        <Badge variant="outline" className="font-mono uppercase text-xs px-2 py-1">
           Read / Write
         </Badge>
       </div>

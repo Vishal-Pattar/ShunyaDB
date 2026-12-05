@@ -12,6 +12,64 @@ use shunyadb_core::{
 };
 use tokio_util::sync::CancellationToken;
 
+fn parse_extended_document(raw: &str, label: &str) -> Result<Document, AppError> {
+    if raw.trim().is_empty() {
+        return Ok(Document::new());
+    }
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|_| AppError::InvalidInput(format!("invalid {label} JSON")))?;
+    match Bson::try_from(value)
+        .map_err(|_| AppError::InvalidInput(format!("invalid {label} Extended JSON")))?
+    {
+        Bson::Document(doc) => Ok(doc),
+        _ => Err(AppError::InvalidInput(format!(
+            "{label} must be a JSON object"
+        ))),
+    }
+}
+
+fn parse_replace_payload(raw: &str) -> Result<(Document, Document), AppError> {
+    let payload: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|_| AppError::InvalidInput("invalid replaceOne JSON payload".to_owned()))?;
+    let filter = payload
+        .get("filter")
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("replaceOne filter is required".to_owned()))?;
+    let replacement = payload
+        .get("replacement")
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("replaceOne replacement is required".to_owned()))?;
+    let filter = match Bson::try_from(filter)
+        .map_err(|_| AppError::InvalidInput("invalid replaceOne filter".to_owned()))?
+    {
+        Bson::Document(doc) => doc,
+        _ => {
+            return Err(AppError::InvalidInput(
+                "replaceOne filter must be an object".to_owned(),
+            ));
+        }
+    };
+    let replacement = match Bson::try_from(replacement)
+        .map_err(|_| AppError::InvalidInput("invalid replacement document".to_owned()))?
+    {
+        Bson::Document(doc) => doc,
+        _ => {
+            return Err(AppError::InvalidInput(
+                "replaceOne replacement must be an object".to_owned(),
+            ));
+        }
+    };
+    let filter_id = filter.get("_id").ok_or_else(|| {
+        AppError::InvalidInput("replaceOne must target a document by _id".to_owned())
+    })?;
+    if filter.len() != 1 || replacement.get("_id") != Some(filter_id) {
+        return Err(AppError::InvalidInput(
+            "replaceOne must preserve the targeted document _id".to_owned(),
+        ));
+    }
+    Ok((filter, replacement))
+}
+
 /// Returns the static capabilities for the `MongoDB` driver.
 #[must_use]
 pub const fn mongo_capabilities() -> DriverCapabilities {
@@ -91,7 +149,7 @@ pub async fn list_collections(
         .collect())
 }
 
-/// Executes a paginated, cancellable `MongoDB` operation (`find`, `insertOne`, `deleteOne`, `deleteMany`, `drop`).
+/// Executes a paginated, cancellable `MongoDB` operation (`find`, `insertOne`, `replaceOne`, `deleteOne`, `deleteMany`, `drop`).
 pub async fn execute_operation(
     profile: &ConnectionProfile,
     secret: Option<&str>,
@@ -116,12 +174,11 @@ pub async fn execute_operation(
     }
 
     let started = Instant::now();
-    let trimmed = request.query.trim();
-    let doc: Document = if trimmed.is_empty() {
-        Document::new()
+    let (doc, replacement) = if op == "replaceone" {
+        let (filter, replacement) = parse_replace_payload(&request.query)?;
+        (filter, Some(replacement))
     } else {
-        serde_json::from_str(trimmed)
-            .map_err(|e| AppError::InvalidInput(format!("invalid JSON payload: {e}")))?
+        (parse_extended_document(&request.query, "operation")?, None)
     };
 
     let client = tokio::select! {
@@ -133,28 +190,47 @@ pub async fn execute_operation(
 
     let summary = match op.as_str() {
         "insertone" => {
-            let res = coll
-                .insert_one(doc)
-                .await
-                .map_err(|e| AppError::InvalidInput(format!("insertOne failed: {e}")))?;
+            let res = tokio::select! {
+                () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+                result = coll.insert_one(doc) => {
+                    result.map_err(|_| AppError::InvalidInput("MongoDB insertOne failed".to_owned()))?
+                }
+            };
             format!(
                 "{{\"acknowledged\": true, \"insertedId\": \"{}\"}}",
                 res.inserted_id
             )
         }
         "deleteone" => {
-            let res = coll
-                .delete_one(doc)
-                .await
-                .map_err(|e| AppError::InvalidInput(format!("deleteOne failed: {e}")))?;
+            let res = tokio::select! {
+                () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+                result = coll.delete_one(doc) => {
+                    result.map_err(|_| AppError::InvalidInput("MongoDB deleteOne failed".to_owned()))?
+                }
+            };
             format!("{{\"deletedCount\": {}}}", res.deleted_count)
         }
         "deletemany" => {
             let res = coll
                 .delete_many(doc)
                 .await
-                .map_err(|e| AppError::InvalidInput(format!("deleteMany failed: {e}")))?;
+                .map_err(|_| AppError::InvalidInput("MongoDB deleteMany failed".to_owned()))?;
             format!("{{\"deletedCount\": {}}}", res.deleted_count)
+        }
+        "replaceone" => {
+            let replacement = replacement.ok_or_else(|| {
+                AppError::InvalidInput("replaceOne replacement is required".to_owned())
+            })?;
+            let res = tokio::select! {
+                () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+                result = coll.replace_one(doc, replacement) => {
+                    result.map_err(|_| AppError::InvalidInput("MongoDB replaceOne failed".to_owned()))?
+                }
+            };
+            format!(
+                "{{\"matchedCount\": {}, \"modifiedCount\": {}}}",
+                res.matched_count, res.modified_count
+            )
         }
         "drop" => {
             coll.drop()
@@ -259,5 +335,22 @@ mod tests {
         let caps = mongo_capabilities();
         assert!(!caps.sql_queries);
         assert!(caps.document_queries);
+    }
+
+    #[test]
+    fn parses_extended_json_ids_as_bson_object_ids() {
+        let doc =
+            parse_extended_document(r#"{"_id":{"$oid":"507f1f77bcf86cd799439011"}}"#, "document")
+                .unwrap();
+        assert!(matches!(doc.get("_id"), Some(Bson::ObjectId(_))));
+    }
+
+    #[test]
+    fn replace_one_requires_matching_document_ids() {
+        let valid = r#"{"filter":{"_id":{"$oid":"507f1f77bcf86cd799439011"}},"replacement":{"_id":{"$oid":"507f1f77bcf86cd799439011"},"name":"updated"}}"#;
+        assert!(parse_replace_payload(valid).is_ok());
+
+        let mismatch = r#"{"filter":{"_id":{"$oid":"507f1f77bcf86cd799439011"}},"replacement":{"_id":{"$oid":"507f1f77bcf86cd799439012"}}}"#;
+        assert!(parse_replace_payload(mismatch).is_err());
     }
 }

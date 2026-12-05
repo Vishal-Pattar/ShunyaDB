@@ -1,13 +1,6 @@
-import {
-  type ColumnDef,
-  flexRender,
-  getCoreRowModel,
-  getSortedRowModel,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table";
+import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUpDown, Braces, Check, Pencil, X } from "lucide-react";
+import { Braces, Check, Pencil, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { CellValue, RowPage } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -57,7 +50,6 @@ export function DataGrid({
   onInlineSave,
 }: DataGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
-  const [sorting, setSorting] = useState<SortingState>([]);
   const [editingCell, setEditingCell] = useState<{
     rowIdx: number;
     colIdx: number;
@@ -73,16 +65,11 @@ export function DataGrid({
           const cell = row[colIdx];
           return cell ? formatCell(cell) : "";
         },
-        header: ({ column }) => (
-          <button
-            type="button"
-            onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
-            className="flex items-center gap-1 font-semibold hover:text-foreground text-left"
-          >
+        header: () => (
+          <div className="flex items-center gap-1 text-left font-semibold">
             <span>{col.name}</span>
-            <span className="text-[10px] font-normal text-muted-foreground">{col.dataType}</span>
-            <ArrowUpDown className="size-3 text-muted-foreground" />
-          </button>
+            <span className="text-xs font-normal text-muted-foreground">{col.dataType}</span>
+          </div>
         ),
         cell: ({ row }) => {
           const cell = row.original[colIdx];
@@ -96,7 +83,7 @@ export function DataGrid({
                 <Input
                   value={editingCell.draft}
                   onChange={(e) => setEditingCell({ ...editingCell, draft: e.target.value })}
-                  className="h-6 w-32 px-1.5 text-xs font-mono"
+                  className="h-8 w-40 px-2 text-sm font-mono"
                 />
                 <Button
                   size="icon"
@@ -121,7 +108,7 @@ export function DataGrid({
                     }
                   }}
                 >
-                  <Check className="size-3 text-emerald-500" />
+                  <Check className="text-primary" />
                 </Button>
                 <Button
                   size="icon"
@@ -129,7 +116,7 @@ export function DataGrid({
                   aria-label="Cancel edit"
                   onClick={() => setEditingCell(null)}
                 >
-                  <X className="size-3" />
+                  <X />
                 </Button>
               </div>
             );
@@ -156,9 +143,9 @@ export function DataGrid({
                     variant="ghost"
                     aria-label={`Inspect ${col.name} JSON`}
                     onClick={() => onInspectJson(`${col.name} (row ${row.index + 1})`, formatted)}
-                    className="size-5"
+                    className="size-7"
                   >
-                    <Braces className="size-3 text-emerald-500" />
+                    <Braces className="text-primary" />
                   </Button>
                 )}
                 {!isReadOnly && canInlineEdit && colIdx > 0 && onInlineSave && (
@@ -174,9 +161,9 @@ export function DataGrid({
                         draft: cell.kind === "null" ? "" : formatted,
                       })
                     }
-                    className="size-5"
+                    className="size-7"
                   >
-                    <Pencil className="size-3 text-muted-foreground" />
+                    <Pencil className="text-muted-foreground" />
                   </Button>
                 )}
               </div>
@@ -190,17 +177,14 @@ export function DataGrid({
   const table = useReactTable({
     data: data.rows,
     columns,
-    state: { sorting },
-    onSortingChange: setSorting,
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
   });
 
   const tableRows = table.getRowModel().rows;
   const rowVirtualizer = useVirtualizer({
     count: tableRows.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 30,
+    estimateSize: () => 40,
     overscan: 12,
   });
 
@@ -219,12 +203,15 @@ export function DataGrid({
 
   return (
     <div ref={parentRef} className="h-full w-full overflow-auto">
-      <Table className="text-xs font-mono">
+      <Table className="text-sm font-mono">
         <TableHeader className="sticky top-0 z-10 bg-muted">
           {table.getHeaderGroups().map((hg) => (
-            <TableRow key={hg.id}>
+            <TableRow key={hg.id} className="bg-muted/80">
               {hg.headers.map((header) => (
-                <TableHead key={header.id} className="whitespace-nowrap">
+                <TableHead
+                  key={header.id}
+                  className="h-10 whitespace-nowrap text-sm text-foreground"
+                >
                   {header.isPlaceholder
                     ? null
                     : flexRender(header.column.columnDef.header, header.getContext())}
@@ -256,7 +243,7 @@ export function DataGrid({
                 return (
                   <TableRow key={row.id} style={{ height: `${vRow.size}px` }}>
                     {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id} className="py-1 whitespace-nowrap">
+                      <TableCell key={cell.id} className="py-2 whitespace-nowrap">
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </TableCell>
                     ))}

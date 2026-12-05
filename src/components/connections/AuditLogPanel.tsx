@@ -16,12 +16,12 @@ interface AuditLogPanelProps {
 
 export function AuditLogPanel({ entries, isLoading }: AuditLogPanelProps) {
   if (isLoading) {
-    return <p className="text-xs text-muted-foreground">Loading audit log...</p>;
+    return <p className="text-sm text-muted-foreground">Loading audit log…</p>;
   }
 
   if (entries.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         No audit entries recorded yet. Connect to a profile to log session activity.
       </p>
     );
@@ -29,7 +29,7 @@ export function AuditLogPanel({ entries, isLoading }: AuditLogPanelProps) {
 
   return (
     <div className="rounded-md border border-border">
-      <Table className="text-xs">
+      <Table className="text-sm">
         <TableHeader>
           <TableRow>
             <TableHead>Timestamp (UTC)</TableHead>
@@ -49,7 +49,13 @@ export function AuditLogPanel({ entries, isLoading }: AuditLogPanelProps) {
               <TableCell className="font-sans font-medium">{entry.connectionName}</TableCell>
               <TableCell>
                 <Badge
-                  variant={entry.environment === "prod" ? "destructive" : "secondary"}
+                  variant={
+                    entry.environment === "prod"
+                      ? "destructive"
+                      : entry.environment === "staging"
+                        ? "warning"
+                        : "success"
+                  }
                   className="uppercase"
                 >
                   {entry.environment}

@@ -428,6 +428,18 @@ async fn dispatch_query(
     }
 }
 
+fn audit_statement(profile: &ConnectionProfile, request: &QueryRequest) -> String {
+    if profile.engine == DatabaseEngine::MongoDb {
+        format!(
+            "{} on collection {}",
+            request.mongo_operation.as_deref().unwrap_or("find"),
+            request.collection.as_deref().unwrap_or("<unknown>")
+        )
+    } else {
+        request.query.clone()
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn execute_query(
@@ -462,10 +474,11 @@ async fn execute_query(
             classify_mongo(request.mongo_operation.as_deref().unwrap_or("find"))
         }
     };
+    let safe_audit_statement = audit_statement(&profile, &request);
 
     if let Err(err) = check_execution_allowed(&active, stmt_kind, request.destructive_confirmed) {
         let audit_store = Arc::clone(&state.store);
-        let q = request.query.clone();
+        let q = safe_audit_statement;
         let (pid, pname, penv) = (
             profile.id.clone(),
             profile.name.clone(),
@@ -544,6 +557,7 @@ async fn record_execution_logs(
 ) {
     let audit_store = Arc::clone(store);
     let q = request.query.clone();
+    let audit_statement = audit_statement(profile, request);
     let coll = request.collection.clone();
     let (pid, pname, penv, pengine) = (
         profile.id.clone(),
@@ -552,7 +566,14 @@ async fn record_execution_logs(
         profile.engine,
     );
     let _ = spawn_blocking(move || {
-        let _ = audit_store.record_audit(&pid, &pname, penv, stmt_kind, &q, status_label);
+        let _ = audit_store.record_audit(
+            &pid,
+            &pname,
+            penv,
+            stmt_kind,
+            &audit_statement,
+            status_label,
+        );
         audit_store.record_query_history(&NewQueryHistory {
             connection_id: &pid,
             connection_name: &pname,
@@ -847,6 +868,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
