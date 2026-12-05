@@ -12,6 +12,8 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["ShunyaDB Contributors"]
+description = "Fast, lightweight Windows desktop client for PostgreSQL, MongoDB, and SQLite built with Tauri 2, Rust, React, and shadcn/ui."
+repository = "https://github.com/Vishal-Pattar/ShunyaDB"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

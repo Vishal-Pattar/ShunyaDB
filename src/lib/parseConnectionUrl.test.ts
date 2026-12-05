@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseConnectionUrl } from "./parseConnectionUrl";
+import { formatConnectionUrl, parseConnectionUrl } from "./parseConnectionUrl";
 
 describe("parseConnectionUrl", () => {
   it("parses PostgreSQL URL with sslmode=require", () => {
@@ -27,5 +27,52 @@ describe("parseConnectionUrl", () => {
     const res = parseConnectionUrl("sqlite:///K:/data/local.db");
     expect(res.engine).toBe("sqlite");
     expect(res.database).toBe("K:/data/local.db");
+  });
+
+  it("leaves database empty for server-level URLs without a database name", () => {
+    const pg = parseConnectionUrl("postgresql://alice:pw@localhost:5432");
+    expect(pg.database).toBe("");
+    expect(pg.name).toBe("localhost:5432");
+
+    const mongo = parseConnectionUrl("mongodb://localhost:27017");
+    expect(mongo.database).toBe("");
+    expect(mongo.name).toBe("localhost:27017");
+  });
+
+  it("formats connection URLs without exposing secrets", () => {
+    expect(
+      formatConnectionUrl({
+        id: "1",
+        name: "PG",
+        engine: "postgres",
+        host: "db.example.com",
+        port: 5432,
+        database: "app",
+        username: "alice",
+        environment: "dev",
+        sslMode: "require",
+        readOnlyDefault: false,
+        hasSecret: true,
+        createdAt: "",
+        updatedAt: "",
+      }),
+    ).toBe("postgresql://alice@db.example.com:5432/app?sslmode=require");
+    expect(
+      formatConnectionUrl({
+        id: "2",
+        name: "Mongo",
+        engine: "mongoDb",
+        host: "localhost",
+        port: 27017,
+        database: "shop",
+        username: "",
+        environment: "dev",
+        sslMode: "disable",
+        readOnlyDefault: false,
+        hasSecret: false,
+        createdAt: "",
+        updatedAt: "",
+      }),
+    ).toBe("mongodb://localhost:27017/shop");
   });
 });

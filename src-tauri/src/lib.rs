@@ -10,8 +10,9 @@ use shunyadb_core::{
     AppError, AppInfo, DatabaseEngine, ErrorPayload,
     connections::{ConnectionInput, ConnectionProfile, ConnectionTestResult, SecretStore},
     query::{
-        CellUpdateRequest, CellValue, ExportFormat, QueryHistoryItem, QueryRequest, QueryResult,
-        SaveQueryInput, SavedQuery, SchemaItem, TableColumnInfo,
+        AlterColumnAction, AlterTableColumnRequest, CellUpdateRequest, CellValue,
+        CreateObjectRequest, DropObjectRequest, ExportFormat, QueryHistoryItem, QueryRequest,
+        QueryResult, RenameObjectRequest, SaveQueryInput, SavedQuery, SchemaItem, TableColumnInfo,
     },
     safety::{
         SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo, classify_sql,
@@ -193,12 +194,17 @@ async fn test_connection(
             let connect_res =
                 tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await;
 
+            let engine_label = match profile.engine {
+                DatabaseEngine::Postgres => "PostgreSQL",
+                DatabaseEngine::MongoDb => "MongoDB",
+                DatabaseEngine::Sqlite => "SQLite",
+            };
             let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
             match connect_res {
                 Ok(Ok(_stream)) => Ok(ConnectionTestResult {
                     ok: true,
                     latency_ms,
-                    message: format!("TCP reachable at {addr}."),
+                    message: format!("Reachable: {engine_label} at {addr}"),
                 }),
                 Ok(Err(e)) => Err(map_err(&AppError::ConnectionFailed(format!(
                     "could not reach {addr}: {e}"
@@ -216,6 +222,7 @@ async fn test_connection(
 async fn connect_session(
     state: State<'_, AppState>,
     id: String,
+    database: Option<String>,
 ) -> Result<SessionSafetyState, ErrorPayload> {
     let store = Arc::clone(&state.store);
     let profile = spawn_blocking(move || store.get_connection(&id))
@@ -223,7 +230,7 @@ async fn connect_session(
         .map_err(|_| map_err(&AppError::Internal))?
         .map_err(|e| map_err(&e))?;
 
-    let session = state.safety.set_active(&profile).await;
+    let session = state.safety.set_active(&profile, database.as_deref()).await;
     let audit_store = Arc::clone(&state.store);
     let conn_id = profile.id.clone();
     let conn_name = profile.name.clone();
@@ -337,24 +344,76 @@ async fn list_audit_log(
         .map_err(|e| map_err(&e))
 }
 
+async fn load_profile_for_session(
+    state: &AppState,
+    connection_id: &str,
+) -> Result<(ConnectionProfile, Option<String>), ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = connection_id.to_owned();
+
+    let (mut profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    if let Some(session) = state.safety.get_active().await
+        && session.connection_id == profile.id
+        && !session.database.trim().is_empty()
+    {
+        profile.database = session.database;
+    }
+
+    Ok((profile, secret))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn list_server_databases(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<String>, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = connection_id.clone();
+
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => Ok(vec![profile.database]),
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::list_databases(&profile, secret.as_deref(), cancel).await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::list_databases(&profile, secret.as_deref(), cancel).await
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(dbs)) => Ok(dbs),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn list_schema_items(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<SchemaItem>, ErrorPayload> {
-    let store = Arc::clone(&state.store);
-    let secrets = Arc::clone(&state.secrets);
-    let id = connection_id.clone();
-
-    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        let profile = store.get_connection(&id)?;
-        let secret = secrets.get_secret(&id)?;
-        Ok((profile, secret))
-    })
-    .await
-    .map_err(|_| map_err(&AppError::Internal))?
-    .map_err(|e| map_err(&e))?;
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
 
     let cancel = CancellationToken::new();
     let res = tokio::time::timeout(Duration::from_secs(15), async {
@@ -391,18 +450,7 @@ async fn get_table_structure(
     schema: String,
     name: String,
 ) -> Result<Vec<TableColumnInfo>, ErrorPayload> {
-    let store = Arc::clone(&state.store);
-    let secrets = Arc::clone(&state.secrets);
-    let id = connection_id.clone();
-
-    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        let profile = store.get_connection(&id)?;
-        let secret = secrets.get_secret(&id)?;
-        Ok((profile, secret))
-    })
-    .await
-    .map_err(|_| map_err(&AppError::Internal))?
-    .map_err(|e| map_err(&e))?;
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
 
     let cancel = CancellationToken::new();
     let res = tokio::time::timeout(Duration::from_secs(15), async {
@@ -519,15 +567,7 @@ async fn execute_query(
         )));
     }
 
-    let store = Arc::clone(&state.store);
-    let secrets = Arc::clone(&state.secrets);
-    let id = request.connection_id.clone();
-    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
-    })
-    .await
-    .map_err(|_| map_err(&AppError::Internal))?
-    .map_err(|e| map_err(&e))?;
+    let (profile, secret) = load_profile_for_session(&state, &request.connection_id).await?;
 
     let stmt_kind = match profile.engine {
         DatabaseEngine::Sqlite | DatabaseEngine::Postgres => classify_sql(&request.query),
@@ -680,15 +720,7 @@ async fn update_cell(
 
     check_execution_allowed(&active, StatementKind::Write, false).map_err(|e| map_err(&e))?;
 
-    let store = Arc::clone(&state.store);
-    let secrets = Arc::clone(&state.secrets);
-    let id = request.connection_id.clone();
-    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
-    })
-    .await
-    .map_err(|_| map_err(&AppError::Internal))?
-    .map_err(|e| map_err(&e))?;
+    let (profile, secret) = load_profile_for_session(&state, &request.connection_id).await?;
 
     let res = match profile.engine {
         DatabaseEngine::Sqlite => {
@@ -862,6 +894,314 @@ fn format_export_payload(format: ExportFormat, result: &QueryResult) -> Result<S
     }
 }
 
+async fn authorize_schema_mutation(
+    state: &AppState,
+    connection_id: &str,
+    kind: StatementKind,
+    destructive_confirmed: bool,
+) -> Result<(ConnectionProfile, Option<String>, SessionSafetyState), ErrorPayload> {
+    let active = state.safety.get_active().await.ok_or_else(|| {
+        map_err(&AppError::NotFound(
+            "no active connection session".to_owned(),
+        ))
+    })?;
+    if active.connection_id != connection_id {
+        return Err(map_err(&AppError::InvalidInput(
+            "connection_id does not match active session".to_owned(),
+        )));
+    }
+    check_execution_allowed(&active, kind, destructive_confirmed).map_err(|e| map_err(&e))?;
+    let (profile, secret) = load_profile_for_session(state, connection_id).await?;
+    Ok((profile, secret, active))
+}
+
+async fn record_ddl_audit(
+    state: &AppState,
+    active: &SessionSafetyState,
+    kind: StatementKind,
+    statement: &str,
+    status: &str,
+) {
+    let audit_store = Arc::clone(&state.store);
+    let conn_id = active.connection_id.clone();
+    let conn_name = active.connection_name.clone();
+    let env = active.environment;
+    let stmt = statement.to_owned();
+    let st = status.to_owned();
+    let _ = spawn_blocking(move || {
+        audit_store.record_audit(&conn_id, &conn_name, env, kind, &stmt, &st)
+    })
+    .await;
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_schema_object(
+    state: State<'_, AppState>,
+    request: CreateObjectRequest,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &request.connection_id, StatementKind::Write, false)
+            .await?;
+    let schema = request
+        .schema
+        .clone()
+        .unwrap_or_else(|| "public".to_owned());
+    let name = request.name.clone();
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let cols = request.columns.clone();
+                let n = name.clone();
+                spawn_blocking(move || sqlite_driver::create_table(&db_path, &n, &cols))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::create_table(
+                    &profile,
+                    secret.as_deref(),
+                    &schema,
+                    &name,
+                    &request.columns,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::create_collection(&profile, secret.as_deref(), &name, cancel)
+                    .await
+            }
+        }
+    })
+    .await;
+
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Write,
+        &format!("CREATE {}", request.name),
+        status,
+    )
+    .await;
+
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn rename_schema_object(
+    state: State<'_, AppState>,
+    request: RenameObjectRequest,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &request.connection_id, StatementKind::Write, false)
+            .await?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let old_name = request.old_name.clone();
+                let new_name = request.new_name.clone();
+                let kind = request.kind;
+                spawn_blocking(move || {
+                    sqlite_driver::rename_object(&db_path, &old_name, &new_name, kind)
+                })
+                .await
+                .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::rename_object(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.old_name,
+                    &request.new_name,
+                    request.kind,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::rename_collection(
+                    &profile,
+                    secret.as_deref(),
+                    &request.old_name,
+                    &request.new_name,
+                    cancel,
+                )
+                .await
+            }
+        }
+    })
+    .await;
+
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Write,
+        &format!("RENAME {} TO {}", request.old_name, request.new_name),
+        status,
+    )
+    .await;
+
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn drop_schema_object(
+    state: State<'_, AppState>,
+    request: DropObjectRequest,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) = authorize_schema_mutation(
+        &state,
+        &request.connection_id,
+        StatementKind::Destructive,
+        request.destructive_confirmed,
+    )
+    .await?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let name = request.name.clone();
+                let kind = request.kind;
+                spawn_blocking(move || sqlite_driver::drop_object(&db_path, &name, kind))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::drop_object(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.name,
+                    request.kind,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::drop_collection(
+                    &profile,
+                    secret.as_deref(),
+                    &request.name,
+                    cancel,
+                )
+                .await
+            }
+        }
+    })
+    .await;
+
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Destructive,
+        &format!("DROP {}", request.name),
+        status,
+    )
+    .await;
+
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn alter_table_column(
+    state: State<'_, AppState>,
+    request: AlterTableColumnRequest,
+) -> Result<(), ErrorPayload> {
+    let (kind, destructive_confirmed) = match &request.operation {
+        AlterColumnAction::Drop {
+            destructive_confirmed,
+            ..
+        } => (StatementKind::Destructive, *destructive_confirmed),
+        AlterColumnAction::Add { .. } | AlterColumnAction::Rename { .. } => {
+            (StatementKind::Write, false)
+        }
+    };
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &request.connection_id, kind, destructive_confirmed)
+            .await?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let table = request.table.clone();
+                let op = request.operation.clone();
+                spawn_blocking(move || sqlite_driver::alter_table_column(&db_path, &table, &op))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::alter_table_column(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.table,
+                    &request.operation,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => Err(AppError::InvalidInput(
+                "MongoDB collections do not have fixed SQL columns".to_owned(),
+            )),
+        }
+    })
+    .await;
+
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        kind,
+        &format!("ALTER TABLE {}", request.table),
+        status,
+    )
+    .await;
+
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn export_query_result(
@@ -903,8 +1243,13 @@ fn build_specta() -> Builder<tauri::Wry> {
         unlock_prod_writes,
         lock_prod_writes,
         list_audit_log,
+        list_server_databases,
         list_schema_items,
         get_table_structure,
+        create_schema_object,
+        rename_schema_object,
+        drop_schema_object,
+        alter_table_column,
         execute_query,
         cancel_query,
         update_cell,

@@ -40,6 +40,7 @@ impl StatementKind {
 pub struct SessionSafetyState {
     pub connection_id: String,
     pub connection_name: String,
+    pub database: String,
     pub environment: EnvironmentTag,
     pub is_read_only: bool,
     pub prod_writes_unlocked: bool,
@@ -52,6 +53,7 @@ impl SessionSafetyState {
     pub fn new(
         connection_id: String,
         connection_name: String,
+        database: String,
         environment: EnvironmentTag,
         read_only_default: bool,
     ) -> Self {
@@ -59,6 +61,7 @@ impl SessionSafetyState {
         Self {
             connection_id,
             connection_name,
+            database,
             environment,
             is_read_only,
             prod_writes_unlocked: false,
@@ -225,6 +228,7 @@ mod tests {
         let state = SessionSafetyState::new(
             "conn-1".to_owned(),
             "Prod DB".to_owned(),
+            "analytics".to_owned(),
             EnvironmentTag::Prod,
             false,
         );
@@ -242,6 +246,7 @@ mod tests {
         let state = SessionSafetyState::new(
             "conn-2".to_owned(),
             "Dev DB".to_owned(),
+            "dev_db".to_owned(),
             EnvironmentTag::Dev,
             false,
         );

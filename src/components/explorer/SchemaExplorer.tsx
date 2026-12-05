@@ -1,5 +1,16 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Braces, Columns3, Eye, MoreVertical, RefreshCw, Search, Table2 } from "lucide-react";
+import {
+  Braces,
+  Columns3,
+  Eye,
+  MoreVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Table2,
+  Trash2,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { SchemaItem } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -7,6 +18,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -18,10 +30,14 @@ interface SchemaExplorerProps {
   isLoading: boolean;
   errorMessage: string | null;
   selectedName: string | null;
+  isReadOnly?: boolean;
   onRefresh: () => void;
   onSelect: (item: SchemaItem) => void;
   onOpen: (item: SchemaItem) => void;
   onViewSchema: (item: SchemaItem) => void;
+  onCreateObject: () => void;
+  onRenameObject: (item: SchemaItem) => void;
+  onDropObject: (item: SchemaItem) => void;
 }
 
 export function SchemaExplorer({
@@ -30,10 +46,14 @@ export function SchemaExplorer({
   isLoading,
   errorMessage,
   selectedName,
+  isReadOnly = false,
   onRefresh,
   onSelect,
   onOpen,
   onViewSchema,
+  onCreateObject,
+  onRenameObject,
+  onDropObject,
 }: SchemaExplorerProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState("");
@@ -71,6 +91,25 @@ export function SchemaExplorer({
               size="icon"
               variant="ghost"
               className="size-9 shrink-0"
+              aria-label={`New ${objectType === "collections" ? "collection" : "table"}`}
+              disabled={isReadOnly}
+              onClick={onCreateObject}
+            >
+              <Plus className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>
+            {isReadOnly
+              ? "Read-only session"
+              : `New ${objectType === "collections" ? "collection" : "table"}`}
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-9 shrink-0"
               aria-label="Refresh schema"
               onClick={onRefresh}
               disabled={isLoading}
@@ -81,14 +120,6 @@ export function SchemaExplorer({
           <TooltipContent>Refresh schema</TooltipContent>
         </Tooltip>
       </div>
-
-      {items.length > 0 && (
-        <p className="px-1 text-sm text-muted-foreground">
-          {objectType === "collections"
-            ? "Click a collection to preview documents."
-            : "Click a table to preview rows."}
-        </p>
-      )}
 
       {isLoading && <p className="text-sm text-muted-foreground px-1">Loading schema...</p>}
 
@@ -179,7 +210,7 @@ export function SchemaExplorer({
                           <MoreVertical className="size-3.5" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
+                      <DropdownMenuContent align="end" className="w-40">
                         <DropdownMenuItem onClick={() => onOpen(item)}>
                           <Table2 className="size-3.5" />
                           Open Data
@@ -187,6 +218,22 @@ export function SchemaExplorer({
                         <DropdownMenuItem onClick={() => onViewSchema(item)}>
                           <Columns3 className="size-3.5" />
                           View Schema
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          disabled={isReadOnly}
+                          onClick={() => onRenameObject(item)}
+                        >
+                          <Pencil className="size-3.5" />
+                          Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          variant="destructive"
+                          disabled={isReadOnly}
+                          onClick={() => onDropObject(item)}
+                        >
+                          <Trash2 className="size-3.5" />
+                          Delete
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

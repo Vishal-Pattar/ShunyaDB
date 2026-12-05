@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::AppError;
+
 /// Kind of object returned by the schema explorer.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +38,7 @@ pub struct TableColumnInfo {
     pub nullable: bool,
     pub default_value: Option<String>,
     pub is_primary_key: bool,
+    pub is_foreign_key: bool,
 }
 
 /// Lossless relational cell value (large integers/timestamps/UUIDs use `Text`).
@@ -171,4 +174,89 @@ pub struct SaveQueryInput {
     pub engine: crate::DatabaseEngine,
     pub query_text: String,
     pub collection: Option<String>,
+}
+
+/// Validates a SQL column data type token (prevents injection in DDL).
+pub fn validate_sql_type(raw: &str) -> Result<&str, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '(' | ')' | ','))
+    {
+        return Err(AppError::InvalidInput(format!(
+            "invalid SQL data type: {trimmed}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Column definition for creating or altering a relational table.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateColumnDef {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub is_primary_key: bool,
+}
+
+/// Request to create a new table or MongoDB collection.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateObjectRequest {
+    pub connection_id: String,
+    pub schema: Option<String>,
+    pub name: String,
+    pub columns: Vec<CreateColumnDef>,
+}
+
+/// Request to rename a table, view, or MongoDB collection.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameObjectRequest {
+    pub connection_id: String,
+    pub schema: String,
+    pub old_name: String,
+    pub new_name: String,
+    pub kind: SchemaItemKind,
+}
+
+/// Request to drop a table, view, or MongoDB collection.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DropObjectRequest {
+    pub connection_id: String,
+    pub schema: String,
+    pub name: String,
+    pub kind: SchemaItemKind,
+    pub destructive_confirmed: bool,
+}
+
+/// Action to alter a relational table's columns.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum AlterColumnAction {
+    Add {
+        column: CreateColumnDef,
+    },
+    Rename {
+        old_name: String,
+        new_name: String,
+    },
+    Drop {
+        name: String,
+        destructive_confirmed: bool,
+    },
+}
+
+/// Request to alter a relational table's column structure.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AlterTableColumnRequest {
+    pub connection_id: String,
+    pub schema: String,
+    pub table: String,
+    pub operation: AlterColumnAction,
 }

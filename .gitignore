@@ -24,6 +24,7 @@ logs/
 dist/
 coverage/
 .vite/
+graphify-out/
 
 # OS & Editors
 .DS_Store

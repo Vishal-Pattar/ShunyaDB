@@ -1,4 +1,14 @@
-import { Database, History, Moon, Plus, Sun } from "lucide-react";
+import {
+  Database,
+  Download,
+  FilePlus2,
+  FolderOpen,
+  History,
+  Moon,
+  Plus,
+  Settings2,
+  Sun,
+} from "lucide-react";
 import type { ConnectionProfile } from "@/bindings";
 import {
   Command,
@@ -19,6 +29,10 @@ interface CommandPaletteProps {
   dark: boolean;
   onConnect: (id: string) => void;
   onNewConnection: () => void;
+  onNewQuery?: () => void;
+  onImportQuery?: () => void;
+  onExportQuery?: () => void;
+  onOpenSettings: () => void;
   onToggleAuditLog: () => void;
   onToggleTheme: () => void;
 }
@@ -30,6 +44,10 @@ export function CommandPalette({
   dark,
   onConnect,
   onNewConnection,
+  onNewQuery,
+  onImportQuery,
+  onExportQuery,
+  onOpenSettings,
   onToggleAuditLog,
   onToggleTheme,
 }: CommandPaletteProps) {
@@ -59,7 +77,7 @@ export function CommandPalette({
                   <Database className="size-4" />
                   <span>{conn.name}</span>
                   <CommandShortcut>
-                    {conn.engine} • {conn.environment}
+                    {conn.engine} {conn.environment}
                   </CommandShortcut>
                 </CommandItem>
               ))}
@@ -67,6 +85,50 @@ export function CommandPalette({
           )}
 
           <CommandSeparator />
+
+          {(onNewQuery || onImportQuery || onExportQuery) && (
+            <>
+              <CommandGroup heading="Query">
+                {onNewQuery && (
+                  <CommandItem
+                    onSelect={() => {
+                      onNewQuery();
+                      onOpenChange(false);
+                    }}
+                  >
+                    <FilePlus2 className="size-4" />
+                    <span>New Query Tab</span>
+                    <CommandShortcut>Ctrl+T</CommandShortcut>
+                  </CommandItem>
+                )}
+                {onImportQuery && (
+                  <CommandItem
+                    onSelect={() => {
+                      onImportQuery();
+                      onOpenChange(false);
+                    }}
+                  >
+                    <FolderOpen className="size-4" />
+                    <span>Import Query File</span>
+                    <CommandShortcut>Ctrl+O</CommandShortcut>
+                  </CommandItem>
+                )}
+                {onExportQuery && (
+                  <CommandItem
+                    onSelect={() => {
+                      onExportQuery();
+                      onOpenChange(false);
+                    }}
+                  >
+                    <Download className="size-4" />
+                    <span>Export Query File</span>
+                    <CommandShortcut>Ctrl+Shift+E</CommandShortcut>
+                  </CommandItem>
+                )}
+              </CommandGroup>
+              <CommandSeparator />
+            </>
+          )}
 
           <CommandGroup heading="Workspace">
             <CommandItem
@@ -78,6 +140,16 @@ export function CommandPalette({
               <Plus className="size-4" />
               <span>New Connection</span>
               <CommandShortcut>Ctrl+N</CommandShortcut>
+            </CommandItem>
+            <CommandItem
+              onSelect={() => {
+                onOpenSettings();
+                onOpenChange(false);
+              }}
+            >
+              <Settings2 className="size-4" />
+              <span>Settings</span>
+              <CommandShortcut>Ctrl+,</CommandShortcut>
             </CommandItem>
             <CommandItem
               onSelect={() => {
@@ -97,6 +169,7 @@ export function CommandPalette({
             >
               {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
               <span>Switch to {dark ? "Light" : "Dark"} Theme</span>
+              <CommandShortcut>Ctrl+Shift+T</CommandShortcut>
             </CommandItem>
           </CommandGroup>
         </CommandList>

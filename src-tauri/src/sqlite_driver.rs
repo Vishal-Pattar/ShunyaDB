@@ -4,8 +4,8 @@ use rusqlite::{Connection, params, types::ValueRef};
 use shunyadb_core::{
     AppError,
     query::{
-        CellUpdateRequest, CellValue, ColumnMeta, RowPage, SchemaItem, SchemaItemKind,
-        TableColumnInfo, validate_sql_identifier,
+        AlterColumnAction, CellUpdateRequest, CellValue, ColumnMeta, CreateColumnDef, RowPage,
+        SchemaItem, SchemaItemKind, TableColumnInfo, validate_sql_identifier, validate_sql_type,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -53,6 +53,17 @@ pub fn describe_table(db_path: &Path, table: &str) -> Result<Vec<TableColumnInfo
     validate_sql_identifier(table)?;
     let conn = Connection::open(db_path)
         .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+
+    let mut fk_cols = std::collections::HashSet::new();
+    let fk_pragma = format!("PRAGMA foreign_key_list(\"{table}\")");
+    if let Ok(mut fk_stmt) = conn.prepare(&fk_pragma)
+        && let Ok(fk_rows) = fk_stmt.query_map([], |row| row.get::<_, String>(3))
+    {
+        for col in fk_rows.flatten() {
+            fk_cols.insert(col);
+        }
+    }
+
     let pragma = format!("PRAGMA table_info(\"{table}\")");
     let mut stmt = conn
         .prepare(&pragma)
@@ -66,6 +77,7 @@ pub fn describe_table(db_path: &Path, table: &str) -> Result<Vec<TableColumnInfo
             let default_value: Option<String> = row.get(4)?;
             let pk: i64 = row.get(5)?;
             Ok(TableColumnInfo {
+                is_foreign_key: fk_cols.contains(&name),
                 name,
                 data_type: if data_type.is_empty() {
                     "ANY".to_owned()
@@ -84,6 +96,108 @@ pub fn describe_table(db_path: &Path, table: &str) -> Result<Vec<TableColumnInfo
         out.push(row.map_err(|e| AppError::ConnectionFailed(format!("SQLite row failed: {e}")))?);
     }
     Ok(out)
+}
+
+/// Creates a new `SQLite` table with validated identifiers and column definitions.
+pub fn create_table(
+    db_path: &Path,
+    name: &str,
+    columns: &[CreateColumnDef],
+) -> Result<(), AppError> {
+    let name = validate_sql_identifier(name)?;
+    if columns.is_empty() {
+        return Err(AppError::InvalidInput(
+            "at least one column is required".to_owned(),
+        ));
+    }
+    let mut col_defs = Vec::with_capacity(columns.len());
+    let mut pk_cols = Vec::new();
+    for col in columns {
+        let col_name = validate_sql_identifier(&col.name)?;
+        let col_type = validate_sql_type(&col.data_type)?;
+        let null_clause = if col.nullable { "" } else { " NOT NULL" };
+        col_defs.push(format!("\"{col_name}\" {col_type}{null_clause}"));
+        if col.is_primary_key {
+            pk_cols.push(format!("\"{col_name}\""));
+        }
+    }
+    if !pk_cols.is_empty() {
+        col_defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+    }
+    let sql = format!("CREATE TABLE \"{name}\" ({})", col_defs.join(", "));
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    conn.execute_batch(&sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite create table failed: {e}")))?;
+    Ok(())
+}
+
+/// Renames a `SQLite` table.
+pub fn rename_object(
+    db_path: &Path,
+    old_name: &str,
+    new_name: &str,
+    kind: SchemaItemKind,
+) -> Result<(), AppError> {
+    if kind == SchemaItemKind::View {
+        return Err(AppError::InvalidInput(
+            "SQLite does not support renaming views directly".to_owned(),
+        ));
+    }
+    let old_name = validate_sql_identifier(old_name)?;
+    let new_name = validate_sql_identifier(new_name)?;
+    let sql = format!("ALTER TABLE \"{old_name}\" RENAME TO \"{new_name}\"");
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    conn.execute_batch(&sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite rename failed: {e}")))?;
+    Ok(())
+}
+
+/// Drops a `SQLite` table or view.
+pub fn drop_object(db_path: &Path, name: &str, kind: SchemaItemKind) -> Result<(), AppError> {
+    let name = validate_sql_identifier(name)?;
+    let keyword = match kind {
+        SchemaItemKind::View => "VIEW",
+        SchemaItemKind::Table | SchemaItemKind::Collection => "TABLE",
+    };
+    let sql = format!("DROP {keyword} \"{name}\"");
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    conn.execute_batch(&sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite drop failed: {e}")))?;
+    Ok(())
+}
+
+/// Alters columns on a `SQLite` table (add, rename, or drop column).
+pub fn alter_table_column(
+    db_path: &Path,
+    table: &str,
+    operation: &AlterColumnAction,
+) -> Result<(), AppError> {
+    let table = validate_sql_identifier(table)?;
+    let sql = match operation {
+        AlterColumnAction::Add { column } => {
+            let col_name = validate_sql_identifier(&column.name)?;
+            let col_type = validate_sql_type(&column.data_type)?;
+            let null_clause = if column.nullable { "" } else { " NOT NULL" };
+            format!("ALTER TABLE \"{table}\" ADD COLUMN \"{col_name}\" {col_type}{null_clause}")
+        }
+        AlterColumnAction::Rename { old_name, new_name } => {
+            let old_name = validate_sql_identifier(old_name)?;
+            let new_name = validate_sql_identifier(new_name)?;
+            format!("ALTER TABLE \"{table}\" RENAME COLUMN \"{old_name}\" TO \"{new_name}\"")
+        }
+        AlterColumnAction::Drop { name, .. } => {
+            let col_name = validate_sql_identifier(name)?;
+            format!("ALTER TABLE \"{table}\" DROP COLUMN \"{col_name}\"")
+        }
+    };
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    conn.execute_batch(&sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite alter table failed: {e}")))?;
+    Ok(())
 }
 
 /// Executes a paginated, cancellable `SQLite` query on a blocking thread.

@@ -1,7 +1,28 @@
-import { RefreshCw, Table2 } from "lucide-react";
-import type { TableColumnInfo } from "@/bindings";
+import { Pencil, Plus, RefreshCw, Table2, Trash2 } from "lucide-react";
+import { useState } from "react";
+import type { CreateColumnDef, TableColumnInfo } from "@/bindings";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Table,
   TableBody,
@@ -10,31 +31,101 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface TableStructureViewProps {
   title: string;
   isCollection: boolean;
+  isReadOnly?: boolean;
   columns: TableColumnInfo[];
   isLoading: boolean;
   errorMessage: string | null;
   onRefresh: () => void;
   onOpenData: () => void;
+  onAddColumn?: (column: CreateColumnDef) => Promise<void>;
+  onRenameColumn?: (oldName: string, newName: string) => Promise<void>;
+  onDropColumn?: (name: string) => Promise<void>;
 }
 
 export function TableStructureView({
   title,
   isCollection,
+  isReadOnly = true,
   columns,
   isLoading,
   errorMessage,
   onRefresh,
   onOpenData,
+  onAddColumn,
+  onRenameColumn,
+  onDropColumn,
 }: TableStructureViewProps) {
+  const canEdit = !isReadOnly && !isCollection;
+  const [addOpen, setAddOpen] = useState(false);
+  const [colName, setColName] = useState("");
+  const [colType, setColType] = useState("TEXT");
+  const [colNullable, setColNullable] = useState(true);
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const handleAdd = async () => {
+    if (!onAddColumn || !colName.trim() || !colType.trim()) return;
+    setPending(true);
+    setActionError(null);
+    try {
+      await onAddColumn({
+        name: colName.trim(),
+        dataType: colType.trim(),
+        nullable: colNullable,
+        isPrimaryKey: false,
+      });
+      setAddOpen(false);
+      setColName("");
+      setColType("TEXT");
+      setColNullable(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not add column");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleRename = async () => {
+    if (!onRenameColumn || !renameTarget || !renameValue.trim()) return;
+    setPending(true);
+    setActionError(null);
+    try {
+      await onRenameColumn(renameTarget, renameValue.trim());
+      setRenameTarget(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not rename column");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleDrop = async () => {
+    if (!onDropColumn || !dropTarget) return;
+    setPending(true);
+    setActionError(null);
+    try {
+      await onDropColumn(dropTarget);
+      setDropTarget(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not drop column");
+    } finally {
+      setPending(false);
+    }
+  };
+
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-background">
-      {errorMessage && (
+      {(errorMessage || actionError) && (
         <div className="m-3 rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive shrink-0">
-          {errorMessage}
+          {errorMessage ?? actionError}
         </div>
       )}
 
@@ -59,6 +150,7 @@ export function TableStructureView({
                   <TableHead>Nullable</TableHead>
                   <TableHead>Default</TableHead>
                   <TableHead>Key</TableHead>
+                  {canEdit && <TableHead className="w-24 text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody className="font-mono">
@@ -73,12 +165,68 @@ export function TableStructureView({
                       {col.defaultValue ?? "—"}
                     </TableCell>
                     <TableCell>
-                      {col.isPrimaryKey && (
-                        <Badge variant="outline" className="text-[10px] uppercase">
-                          PK
-                        </Badge>
-                      )}
+                      <div className="flex items-center gap-1">
+                        {col.isPrimaryKey && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 text-amber-500 text-[10px] uppercase"
+                          >
+                            PK
+                          </Badge>
+                        )}
+                        {col.isForeignKey && (
+                          <Badge
+                            variant="outline"
+                            className="border-sky-500/40 text-sky-500 text-[10px] uppercase"
+                          >
+                            FK
+                          </Badge>
+                        )}
+                      </div>
                     </TableCell>
+                    {canEdit && (
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-0.5">
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                aria-label={`Rename ${col.name}`}
+                                onClick={() => {
+                                  setActionError(null);
+                                  setRenameTarget(col.name);
+                                  setRenameValue(col.name);
+                                }}
+                              >
+                                <Pencil className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Rename column</TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-7 text-destructive hover:text-destructive"
+                                aria-label={`Drop ${col.name}`}
+                                onClick={() => {
+                                  setActionError(null);
+                                  setDropTarget(col.name);
+                                }}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Drop column</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -96,6 +244,21 @@ export function TableStructureView({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {canEdit && onAddColumn && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => {
+                setActionError(null);
+                setAddOpen(true);
+              }}
+            >
+              <Plus className="size-3.5" />
+              Add column
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -119,6 +282,119 @@ export function TableStructureView({
           </Button>
         </div>
       </div>
+
+      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add column</DialogTitle>
+            <DialogDescription>Add a new column to {title}.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAdd();
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="add-col-name">
+                Column name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="add-col-name"
+                required
+                value={colName}
+                onChange={(e) => setColName(e.target.value)}
+                placeholder="e.g. status"
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="add-col-type">
+                Data type <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="add-col-type"
+                required
+                value={colType}
+                onChange={(e) => setColType(e.target.value)}
+                placeholder="e.g. TEXT, INTEGER, BOOLEAN, JSONB"
+                className="font-mono"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={colNullable}
+                onChange={(e) => setColNullable(e.target.checked)}
+              />
+              Nullable
+            </label>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pending || !colName.trim()}>
+                Add column
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(renameTarget)} onOpenChange={(open) => !open && setRenameTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rename column</DialogTitle>
+            <DialogDescription>Rename column {renameTarget}.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRename();
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="rename-col-name">
+                New name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="rename-col-name"
+                required
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                className="font-mono"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRenameTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pending || !renameValue.trim()}>
+                Rename
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={Boolean(dropTarget)} onOpenChange={(open) => !open && setDropTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Drop column &ldquo;{dropTarget}&rdquo;?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes the column and all its data from {title}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => void handleDrop()}>
+              Drop column
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

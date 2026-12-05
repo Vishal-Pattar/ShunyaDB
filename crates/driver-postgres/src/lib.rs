@@ -11,8 +11,8 @@ use shunyadb_core::{
     AppError, DatabaseEngine, DriverCapabilities,
     connections::{ConnectionProfile, SslMode},
     query::{
-        CellUpdateRequest, CellValue, ColumnMeta, RowPage, SchemaItem, SchemaItemKind,
-        TableColumnInfo, validate_sql_identifier,
+        AlterColumnAction, CellUpdateRequest, CellValue, ColumnMeta, CreateColumnDef, RowPage,
+        SchemaItem, SchemaItemKind, TableColumnInfo, validate_sql_identifier, validate_sql_type,
     },
 };
 use tokio_postgres::{Client, NoTls, Row, types::Type};
@@ -126,9 +126,19 @@ async fn connect_client(
     secret: Option<&str>,
 ) -> Result<Client, AppError> {
     let conn_str = build_conn_string(profile, secret);
+    let mut cfg: tokio_postgres::Config = conn_str
+        .parse()
+        .map_err(|e| AppError::InvalidInput(format!("invalid PostgreSQL config: {e}")))?;
+    let effective_db = if profile.database.trim().is_empty() {
+        "postgres"
+    } else {
+        profile.database.trim()
+    };
+    cfg.dbname(effective_db);
 
     if profile.ssl_mode == SslMode::Disable {
-        let (client, connection) = tokio_postgres::connect(&conn_str, NoTls)
+        let (client, connection) = cfg
+            .connect(NoTls)
             .await
             .map_err(|e| AppError::ConnectionFailed(format!("PostgreSQL connect failed: {e}")))?;
         tokio::spawn(async move {
@@ -140,7 +150,8 @@ async fn connect_client(
     }
 
     let tls = build_tls_connector(profile.ssl_mode)?;
-    let (client, connection) = tokio_postgres::connect(&conn_str, tls)
+    let (client, connection) = cfg
+        .connect(tls)
         .await
         .map_err(|e| AppError::ConnectionFailed(format!("PostgreSQL TLS connect failed: {e}")))?;
     tokio::spawn(async move {
@@ -149,6 +160,31 @@ async fn connect_client(
         }
     });
     Ok(client)
+}
+
+/// Lists non-template databases on the configured `PostgreSQL` server.
+pub async fn list_databases(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    cancel: CancellationToken,
+) -> Result<Vec<String>, AppError> {
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let sql = "SELECT datname
+               FROM pg_database
+               WHERE datistemplate = false
+                 AND datallowconn = true
+                 AND has_database_privilege(datname, 'CONNECT')
+               ORDER BY datname";
+    let rows = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.query(sql, &[]) => {
+            res.map_err(|e| AppError::ConnectionFailed(format!("database list query failed: {e}")))?
+        }
+    };
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
 }
 
 /// Lists tables and views in `PostgreSQL` (excluding system catalogs).
@@ -219,7 +255,18 @@ pub async fn describe_table(
                          AND tc.table_schema = c.table_schema
                          AND tc.table_name = c.table_name
                          AND kcu.column_name = c.column_name
-                   ) AS is_primary_key
+                   ) AS is_primary_key,
+                   EXISTS (
+                       SELECT 1
+                       FROM information_schema.table_constraints tc
+                       JOIN information_schema.key_column_usage kcu
+                         ON tc.constraint_name = kcu.constraint_name
+                        AND tc.table_schema = kcu.table_schema
+                       WHERE tc.constraint_type = 'FOREIGN KEY'
+                         AND tc.table_schema = c.table_schema
+                         AND tc.table_name = c.table_name
+                         AND kcu.column_name = c.column_name
+                   ) AS is_foreign_key
                FROM information_schema.columns c
                WHERE c.table_schema = $1 AND c.table_name = $2
                ORDER BY c.ordinal_position";
@@ -240,8 +287,163 @@ pub async fn describe_table(
             nullable: row.get(2),
             default_value: row.get(3),
             is_primary_key: row.get(4),
+            is_foreign_key: row.get(5),
         })
         .collect())
+}
+
+/// Creates a new `PostgreSQL` table with validated identifiers and column definitions.
+pub async fn create_table(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    schema: &str,
+    name: &str,
+    columns: &[CreateColumnDef],
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let schema = validate_sql_identifier(schema)?;
+    let name = validate_sql_identifier(name)?;
+    if columns.is_empty() {
+        return Err(AppError::InvalidInput(
+            "at least one column is required".to_owned(),
+        ));
+    }
+
+    let mut col_defs = Vec::with_capacity(columns.len());
+    let mut pk_cols = Vec::new();
+    for col in columns {
+        let col_name = validate_sql_identifier(&col.name)?;
+        let col_type = validate_sql_type(&col.data_type)?;
+        let null_clause = if col.nullable { "" } else { " NOT NULL" };
+        col_defs.push(format!("\"{col_name}\" {col_type}{null_clause}"));
+        if col.is_primary_key {
+            pk_cols.push(format!("\"{col_name}\""));
+        }
+    }
+    if !pk_cols.is_empty() {
+        col_defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+    }
+
+    let sql = format!(
+        "CREATE TABLE \"{schema}\".\"{name}\" ({})",
+        col_defs.join(", ")
+    );
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.batch_execute(&sql) => {
+            res.map_err(|e| AppError::InvalidInput(format!("create table failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
+/// Renames a `PostgreSQL` table or view.
+pub async fn rename_object(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    schema: &str,
+    old_name: &str,
+    new_name: &str,
+    kind: SchemaItemKind,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let schema = validate_sql_identifier(schema)?;
+    let old_name = validate_sql_identifier(old_name)?;
+    let new_name = validate_sql_identifier(new_name)?;
+    let keyword = match kind {
+        SchemaItemKind::View => "VIEW",
+        SchemaItemKind::Table | SchemaItemKind::Collection => "TABLE",
+    };
+    let sql = format!("ALTER {keyword} \"{schema}\".\"{old_name}\" RENAME TO \"{new_name}\"");
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.batch_execute(&sql) => {
+            res.map_err(|e| AppError::InvalidInput(format!("rename failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
+/// Drops a `PostgreSQL` table or view.
+pub async fn drop_object(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    schema: &str,
+    name: &str,
+    kind: SchemaItemKind,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let schema = validate_sql_identifier(schema)?;
+    let name = validate_sql_identifier(name)?;
+    let keyword = match kind {
+        SchemaItemKind::View => "VIEW",
+        SchemaItemKind::Table | SchemaItemKind::Collection => "TABLE",
+    };
+    let sql = format!("DROP {keyword} \"{schema}\".\"{name}\"");
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.batch_execute(&sql) => {
+            res.map_err(|e| AppError::InvalidInput(format!("drop failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
+/// Alters columns on a `PostgreSQL` table (add, rename, or drop column).
+pub async fn alter_table_column(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    schema: &str,
+    table: &str,
+    operation: &AlterColumnAction,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let schema = validate_sql_identifier(schema)?;
+    let table = validate_sql_identifier(table)?;
+    let sql = match operation {
+        AlterColumnAction::Add { column } => {
+            let col_name = validate_sql_identifier(&column.name)?;
+            let col_type = validate_sql_type(&column.data_type)?;
+            let null_clause = if column.nullable { "" } else { " NOT NULL" };
+            format!(
+                "ALTER TABLE \"{schema}\".\"{table}\" ADD COLUMN \"{col_name}\" {col_type}{null_clause}"
+            )
+        }
+        AlterColumnAction::Rename { old_name, new_name } => {
+            let old_name = validate_sql_identifier(old_name)?;
+            let new_name = validate_sql_identifier(new_name)?;
+            format!(
+                "ALTER TABLE \"{schema}\".\"{table}\" RENAME COLUMN \"{old_name}\" TO \"{new_name}\""
+            )
+        }
+        AlterColumnAction::Drop { name, .. } => {
+            let col_name = validate_sql_identifier(name)?;
+            format!("ALTER TABLE \"{schema}\".\"{table}\" DROP COLUMN \"{col_name}\"")
+        }
+    };
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.batch_execute(&sql) => {
+            res.map_err(|e| AppError::InvalidInput(format!("alter table failed: {e}")))?;
+        }
+    };
+    Ok(())
 }
 
 /// Executes a paginated, cancellable `PostgreSQL` query.

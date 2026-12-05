@@ -41,14 +41,21 @@ vi.mock("@/bindings", () => ({
     getActiveSession: vi.fn().mockResolvedValue({
       connectionId: "conn-prod-1",
       connectionName: "Prod Analytics",
+      database: "analytics",
       environment: "prod",
       isReadOnly: true,
       prodWritesUnlocked: false,
     }),
+    listServerDatabases: vi.fn().mockResolvedValue([]),
     listAuditLog: vi.fn().mockResolvedValue({ entries: [], total: 0 }),
     listSchemaItems: vi
       .fn()
       .mockResolvedValue([{ schema: "public", name: "events", kind: "table" }]),
+    getTableStructure: vi.fn().mockResolvedValue([]),
+    createSchemaObject: vi.fn().mockResolvedValue(null),
+    renameSchemaObject: vi.fn().mockResolvedValue(null),
+    dropSchemaObject: vi.fn().mockResolvedValue(null),
+    alterTableColumn: vi.fn().mockResolvedValue(null),
     executeQuery: vi.fn().mockResolvedValue({
       type: "relational",
       data: {

@@ -6,6 +6,8 @@ interface PersistedSettings {
   tablePageSize: number;
   queryPageSize: number;
   defaultTimeoutMs: number;
+  timezone: string;
+  dbColors: Record<string, string>;
 }
 
 const SETTINGS_KEY = "shunyadb-settings";
@@ -16,6 +18,8 @@ function loadSettings(): PersistedSettings {
     tablePageSize: 100,
     queryPageSize: 50,
     defaultTimeoutMs: 15_000,
+    timezone: "local",
+    dbColors: {},
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -36,6 +40,14 @@ function loadSettings(): PersistedSettings {
         [5000, 15_000, 30_000].includes(parsed.defaultTimeoutMs)
           ? parsed.defaultTimeoutMs
           : defaults.defaultTimeoutMs,
+      timezone:
+        typeof parsed.timezone === "string" && parsed.timezone.length > 0
+          ? parsed.timezone
+          : defaults.timezone,
+      dbColors:
+        parsed.dbColors && typeof parsed.dbColors === "object" && !Array.isArray(parsed.dbColors)
+          ? (parsed.dbColors as Record<string, string>)
+          : defaults.dbColors,
     };
   } catch {
     return defaults;
@@ -60,6 +72,8 @@ interface SessionUiState extends PersistedSettings {
   setTablePageSize: (size: number) => void;
   setQueryPageSize: (size: number) => void;
   setDefaultTimeoutMs: (ms: number) => void;
+  setTimezone: (tz: string) => void;
+  setDbColor: (dbKey: string, color: string | null) => void;
   openCreateDialog: () => void;
   openEditDialog: (conn: ConnectionProfile) => void;
   closeDialog: () => void;
@@ -68,6 +82,17 @@ interface SessionUiState extends PersistedSettings {
 }
 
 const initial = loadSettings();
+
+function persistFromState(s: PersistedSettings) {
+  saveSettings({
+    dark: s.dark,
+    tablePageSize: s.tablePageSize,
+    queryPageSize: s.queryPageSize,
+    defaultTimeoutMs: s.defaultTimeoutMs,
+    timezone: s.timezone,
+    dbColors: s.dbColors,
+  });
+}
 
 export const useSessionUiStore = create<SessionUiState>((set) => ({
   ...initial,
@@ -78,53 +103,44 @@ export const useSessionUiStore = create<SessionUiState>((set) => ({
   toggleDark: () =>
     set((s) => {
       const dark = !s.dark;
-      saveSettings({
-        dark,
-        tablePageSize: s.tablePageSize,
-        queryPageSize: s.queryPageSize,
-        defaultTimeoutMs: s.defaultTimeoutMs,
-      });
+      persistFromState({ ...s, dark });
       return { dark };
     }),
   setDark: (dark) =>
     set((s) => {
-      saveSettings({
-        dark,
-        tablePageSize: s.tablePageSize,
-        queryPageSize: s.queryPageSize,
-        defaultTimeoutMs: s.defaultTimeoutMs,
-      });
+      persistFromState({ ...s, dark });
       return { dark };
     }),
   setTablePageSize: (tablePageSize) =>
     set((s) => {
-      saveSettings({
-        dark: s.dark,
-        tablePageSize,
-        queryPageSize: s.queryPageSize,
-        defaultTimeoutMs: s.defaultTimeoutMs,
-      });
+      persistFromState({ ...s, tablePageSize });
       return { tablePageSize };
     }),
   setQueryPageSize: (queryPageSize) =>
     set((s) => {
-      saveSettings({
-        dark: s.dark,
-        tablePageSize: s.tablePageSize,
-        queryPageSize,
-        defaultTimeoutMs: s.defaultTimeoutMs,
-      });
+      persistFromState({ ...s, queryPageSize });
       return { queryPageSize };
     }),
   setDefaultTimeoutMs: (defaultTimeoutMs) =>
     set((s) => {
-      saveSettings({
-        dark: s.dark,
-        tablePageSize: s.tablePageSize,
-        queryPageSize: s.queryPageSize,
-        defaultTimeoutMs,
-      });
+      persistFromState({ ...s, defaultTimeoutMs });
       return { defaultTimeoutMs };
+    }),
+  setTimezone: (timezone) =>
+    set((s) => {
+      persistFromState({ ...s, timezone });
+      return { timezone };
+    }),
+  setDbColor: (dbKey, color) =>
+    set((s) => {
+      const nextColors = { ...s.dbColors };
+      if (color) {
+        nextColors[dbKey] = color;
+      } else {
+        delete nextColors[dbKey];
+      }
+      persistFromState({ ...s, dbColors: nextColors });
+      return { dbColors: nextColors };
     }),
   openCreateDialog: () => set({ dialogOpen: true, editingConnection: null }),
   openEditDialog: (conn) => set({ dialogOpen: true, editingConnection: conn }),

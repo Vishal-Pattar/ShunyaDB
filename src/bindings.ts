@@ -10,14 +10,19 @@ export const commands = {
 	saveConnection: (input: ConnectionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionProfile>("save_connection", { input }, options),
 	deleteConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_connection", { id }, options),
 	testConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionTestResult>("test_connection", { id }, options),
-	connectSession: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("connect_session", { id }, options),
+	connectSession: (id: string, database: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("connect_session", { id, database }, options),
 	disconnectSession: (options?: InvokeOptions) => __TAURI_INVOKE<null>("disconnect_session", undefined, options),
 	getActiveSession: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState | null>("get_active_session", undefined, options),
 	unlockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("unlock_prod_writes", { connectionId }, options),
 	lockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("lock_prod_writes", { connectionId }, options),
 	listAuditLog: (limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AuditLogPage>("list_audit_log", { limit, offset }, options),
+	listServerDatabases: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_server_databases", { connectionId }, options),
 	listSchemaItems: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SchemaItem[]>("list_schema_items", { connectionId }, options),
 	getTableStructure: (connectionId: string, schema: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<TableColumnInfo_Serialize[]>("get_table_structure", { connectionId, schema, name }, options),
+	createSchemaObject: (request: CreateObjectRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_schema_object", { request }, options),
+	renameSchemaObject: (request: RenameObjectRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_schema_object", { request }, options),
+	dropSchemaObject: (request: DropObjectRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("drop_schema_object", { request }, options),
+	alterTableColumn: (request: AlterTableColumnRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("alter_table_column", { request }, options),
 	executeQuery: (request: QueryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueryResult>("execute_query", { request }, options),
 	cancelQuery: (queryId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_query", { queryId }, options),
 	updateCell: (request: CellUpdateRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_cell", { request }, options),
@@ -29,6 +34,17 @@ export const commands = {
 };
 
 /* Types */
+/**  Action to alter a relational table's columns. */
+export type AlterColumnAction = { action: "add"; column: CreateColumnDef } | { action: "rename"; old_name: string; new_name: string } | { action: "drop"; name: string; destructive_confirmed: boolean };
+
+/**  Request to alter a relational table's column structure. */
+export type AlterTableColumnRequest = {
+	connectionId: string,
+	schema: string,
+	table: string,
+	operation: AlterColumnAction,
+};
+
 /**  Application metadata returned by the Phase 0 health/info command. */
 export type AppInfo = {
 	name: string,
@@ -152,6 +168,33 @@ export type ConnectionTestResult = {
 	message: string,
 };
 
+/**  Column definition for creating or altering a relational table. */
+export type CreateColumnDef = {
+	name: string,
+	dataType: string,
+	nullable: boolean,
+	isPrimaryKey: boolean,
+};
+
+/**  Request to create a new table or MongoDB collection. */
+export type CreateObjectRequest = CreateObjectRequest_Serialize | CreateObjectRequest_Deserialize;
+
+/**  Request to create a new table or MongoDB collection. */
+export type CreateObjectRequest_Deserialize = {
+	connectionId: string,
+	schema?: string | null,
+	name: string,
+	columns: CreateColumnDef[],
+};
+
+/**  Request to create a new table or MongoDB collection. */
+export type CreateObjectRequest_Serialize = {
+	connectionId: string,
+	schema: string | null,
+	name: string,
+	columns: CreateColumnDef[],
+};
+
 /**  Supported database engines. */
 export type DatabaseEngine = "postgres" | "mongoDb" | "sqlite";
 
@@ -162,6 +205,15 @@ export type DocumentPage = {
 	pageSize: number,
 	hasMore: boolean,
 	elapsedMs: number,
+};
+
+/**  Request to drop a table, view, or MongoDB collection. */
+export type DropObjectRequest = {
+	connectionId: string,
+	schema: string,
+	name: string,
+	kind: SchemaItemKind,
+	destructiveConfirmed: boolean,
 };
 
 /**  Target environment for a saved database connection. */
@@ -245,6 +297,15 @@ export type QueryRequest_Serialize = {
 /**  Engine-native query result (never flattens `MongoDB` documents into fake rows). */
 export type QueryResult = { type: "relational"; data: RowPage } | { type: "documents"; data: DocumentPage };
 
+/**  Request to rename a table, view, or MongoDB collection. */
+export type RenameObjectRequest = {
+	connectionId: string,
+	schema: string,
+	oldName: string,
+	newName: string,
+	kind: SchemaItemKind,
+};
+
 /**  Paginated relational result page (`PostgreSQL` / `SQLite`). */
 export type RowPage = {
 	columns: ColumnMeta[],
@@ -315,6 +376,7 @@ export type SchemaItemKind = "table" | "view" | "collection";
 export type SessionSafetyState = {
 	connectionId: string,
 	connectionName: string,
+	database: string,
 	environment: EnvironmentTag,
 	isReadOnly: boolean,
 	prodWritesUnlocked: boolean,
@@ -336,6 +398,7 @@ export type TableColumnInfo_Deserialize = {
 	nullable: boolean,
 	defaultValue?: string | null,
 	isPrimaryKey: boolean,
+	isForeignKey: boolean,
 };
 
 /**  Column or inferred field metadata for table/collection structure inspection. */
@@ -345,4 +408,5 @@ export type TableColumnInfo_Serialize = {
 	nullable: boolean,
 	defaultValue: string | null,
 	isPrimaryKey: boolean,
+	isForeignKey: boolean,
 };

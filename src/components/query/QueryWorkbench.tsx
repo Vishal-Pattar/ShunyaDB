@@ -1,11 +1,10 @@
-import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { readTextFile } from "@tauri-apps/plugin-fs";
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsUpDown,
   Download,
-  FilePlus2,
-  FolderOpen,
   Play,
   Save,
   Square,
@@ -15,7 +14,6 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import {
   commands,
   type DatabaseEngine,
-  type DocumentPage,
   type ExportFormat,
   type QueryHistoryItem,
   type QueryResult,
@@ -34,6 +32,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -53,6 +52,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataGrid } from "./DataGrid";
+import { DocumentList } from "./DocumentList";
 import { JsonInspector } from "./JsonInspector";
 
 const LazyCodeMirrorEditor = lazy(() => import("./CodeMirrorEditor"));
@@ -63,6 +63,7 @@ interface QueryWorkbenchProps {
   dark: boolean;
   queryText: string;
   collectionName: string;
+  collections: string[];
   mongoOperation: string;
   selectedTable: { schema: string; name: string } | null;
   page: number;
@@ -82,7 +83,6 @@ interface QueryWorkbenchProps {
   onRun: (page: number, timeoutMs: number) => void;
   onMongoDocumentAction: (operation: string, queryText: string) => void;
   onCancel: () => void;
-  onNewQuery: () => void;
   onSaveQuery: (name: string) => Promise<void>;
   onDeleteSavedQuery: (id: string) => Promise<void>;
   onLoadSavedQuery: (item: SavedQuery) => void;
@@ -94,59 +94,13 @@ interface QueryWorkbenchProps {
   ) => Promise<void>;
 }
 
-function fileExtension(engine: DatabaseEngine) {
-  return engine === "mongoDb" ? "json" : "sql";
-}
-
-function DocumentList({
-  data,
-  readOnly,
-  onMongoDocumentAction,
-}: {
-  data: DocumentPage;
-  readOnly: boolean;
-  onMongoDocumentAction: (operation: string, queryText: string) => void;
-}) {
-  if (data.documents.length === 0) {
-    return <p className="p-5 text-sm text-muted-foreground">No documents matched this query.</p>;
-  }
-
-  return (
-    <ScrollArea className="h-full p-3">
-      <div className="space-y-3">
-        {data.documents.map((doc, idx) => (
-          <JsonInspector
-            key={doc}
-            rawJson={doc}
-            title={`Document #${idx + 1}`}
-            readOnly={readOnly}
-            onEdit={(document) => {
-              if (!("_id" in document)) return;
-              onMongoDocumentAction(
-                "replaceOne",
-                JSON.stringify({ filter: { _id: document._id }, replacement: document }),
-              );
-            }}
-            onDuplicate={(document) => {
-              const { _id: _ignored, ...copy } = document;
-              onMongoDocumentAction("insertOne", JSON.stringify(copy));
-            }}
-            onDelete={(documentId) =>
-              onMongoDocumentAction("deleteOne", JSON.stringify({ _id: documentId }))
-            }
-          />
-        ))}
-      </div>
-    </ScrollArea>
-  );
-}
-
 export function QueryWorkbench({
   session,
   engine,
   dark,
   queryText,
   collectionName,
+  collections,
   mongoOperation,
   selectedTable,
   page,
@@ -166,33 +120,33 @@ export function QueryWorkbench({
   onRun,
   onMongoDocumentAction,
   onCancel,
-  onNewQuery,
   onSaveQuery,
   onDeleteSavedQuery,
   onLoadSavedQuery,
   onInlineSave,
 }: QueryWorkbenchProps) {
-  const [timeoutMs, setTimeoutMs] = useState(defaultTimeoutMs);
   const [bottomTab, setBottomTab] = useState<"results" | "history" | "saved">("results");
   const [inspectedJson, setInspectedJson] = useState<{ title: string; raw: string } | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [isFileActionPending, setIsFileActionPending] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [isSavingQuery, setIsSavingQuery] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
 
   const isMongo = engine === "mongoDb";
   const hasMore = result ? result.data.hasMore : false;
   const elapsedMs = result ? result.data.elapsedMs : null;
 
   useEffect(() => {
-    setTimeoutMs(defaultTimeoutMs);
-  }, [defaultTimeoutMs]);
-
-  useEffect(() => {
     if (result) setBottomTab("results");
   }, [result]);
+
+  useEffect(() => {
+    const onSaveEvent = () => openSaveDialog();
+    window.addEventListener("shunyadb:save-query", onSaveEvent);
+    return () => window.removeEventListener("shunyadb:save-query", onSaveEvent);
+  });
 
   const openSaveDialog = () => {
     const existing = savedQueryId ? savedQueries.find((q) => q.id === savedQueryId) : null;
@@ -215,26 +169,6 @@ export function QueryWorkbench({
     }
   };
 
-  const importQueryFile = async () => {
-    setFileError(null);
-    setIsFileActionPending(true);
-    try {
-      const extension = fileExtension(engine);
-      const path = await openFileDialog({
-        multiple: false,
-        directory: false,
-        filters: [{ name: isMongo ? "MongoDB query" : "SQL query", extensions: [extension] }],
-      });
-      if (typeof path !== "string") return;
-      const content = await readTextFile(path);
-      onQueryTextChange(content);
-    } catch {
-      setFileError("Could not import this query file.");
-    } finally {
-      setIsFileActionPending(false);
-    }
-  };
-
   const handleExport = async (format: ExportFormat) => {
     if (!result) return;
     setExportStatus(null);
@@ -252,99 +186,6 @@ export function QueryWorkbench({
       <ResizablePanelGroup orientation="vertical" className="flex-1 min-h-0">
         {/* Top Pane: Editor */}
         <ResizablePanel defaultSize="36%" minSize="18%" className="flex flex-col min-h-0">
-          <div className="h-10 shrink-0 border-b border-border bg-card/50 px-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Badge variant="outline" className="font-mono text-xs shrink-0">
-                {engine}
-              </Badge>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs"
-                    aria-label="New query"
-                    onClick={onNewQuery}
-                  >
-                    <FilePlus2 className="size-3.5" />
-                    New
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>New query</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs"
-                    aria-label="Import query"
-                    disabled={isFileActionPending}
-                    onClick={() => void importQueryFile()}
-                  >
-                    <FolderOpen className="size-3.5" />
-                    Import
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Import query file</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs"
-                    aria-label="Save query"
-                    disabled={isSavingQuery}
-                    onClick={openSaveDialog}
-                  >
-                    <Save className="size-3.5" />
-                    Save
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Save query (Ctrl+S)</TooltipContent>
-              </Tooltip>
-
-              <Select value={String(timeoutMs)} onValueChange={(v) => setTimeoutMs(Number(v))}>
-                <SelectTrigger aria-label="Query timeout" className="h-7 w-[115px] text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="5000">Timeout: 5s</SelectItem>
-                  <SelectItem value="15000">Timeout: 15s</SelectItem>
-                  <SelectItem value="30000">Timeout: 30s</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {isRunning ? (
-                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
-                  <Square data-icon="inline-start" className="size-3 text-destructive" />
-                  Cancel
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={() => {
-                    setBottomTab("results");
-                    onRun(0, timeoutMs);
-                  }}
-                >
-                  <Play data-icon="inline-start" className="size-3" />
-                  Run
-                  <kbd className="hidden sm:inline ml-1 text-[10px] opacity-75 font-mono">
-                    Ctrl+↵
-                  </kbd>
-                </Button>
-              )}
-            </div>
-          </div>
           {fileError && (
             <p
               role="alert"
@@ -360,13 +201,70 @@ export function QueryWorkbench({
                 <Label htmlFor="mongo-collection" className="shrink-0 text-sm">
                   Collection
                 </Label>
-                <Input
-                  id="mongo-collection"
-                  value={collectionName}
-                  onChange={(e) => onCollectionNameChange(e.target.value)}
-                  placeholder="Select a collection from Explorer"
-                  className="h-9 text-sm font-mono"
-                />
+                <Popover open={collectionOpen} onOpenChange={setCollectionOpen}>
+                  <PopoverTrigger asChild>
+                    <div className="relative flex-1">
+                      <Input
+                        id="mongo-collection"
+                        role="combobox"
+                        aria-expanded={collectionOpen}
+                        value={collectionName}
+                        placeholder="Choose or type a collection..."
+                        onFocus={() => setCollectionOpen(true)}
+                        onChange={(e) => {
+                          onCollectionNameChange(e.target.value);
+                          setCollectionOpen(true);
+                        }}
+                        className="h-9 pr-8 text-sm font-mono"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Toggle collections"
+                        onClick={() => setCollectionOpen((prev) => !prev)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        <ChevronsUpDown className="size-3.5 opacity-60" />
+                      </button>
+                    </div>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="start"
+                    onOpenAutoFocus={(e) => e.preventDefault()}
+                    className="w-[var(--radix-popover-trigger-width)] max-h-56 overflow-y-auto p-1"
+                  >
+                    {collections
+                      .filter((name) =>
+                        name.toLowerCase().includes(collectionName.trim().toLowerCase()),
+                      )
+                      .map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => {
+                            onCollectionNameChange(name);
+                            setCollectionOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                        >
+                          <Check
+                            className={`size-3.5 shrink-0 ${
+                              collectionName === name ? "opacity-100" : "opacity-0"
+                            }`}
+                          />
+                          <span className="truncate">{name}</span>
+                        </button>
+                      ))}
+                    {collections.filter((name) =>
+                      name.toLowerCase().includes(collectionName.trim().toLowerCase()),
+                    ).length === 0 && (
+                      <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                        {collectionName.trim()
+                          ? `Using "${collectionName.trim()}"`
+                          : "No collections found."}
+                      </p>
+                    )}
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="flex items-center gap-2">
                 <Label className="shrink-0 text-sm">Operation</Label>
@@ -406,11 +304,50 @@ export function QueryWorkbench({
                 onExecuteShortcut={() => {
                   if (!isRunning) {
                     setBottomTab("results");
-                    onRun(0, timeoutMs);
+                    onRun(0, defaultTimeoutMs);
                   }
                 }}
               />
             </Suspense>
+          </div>
+
+          <div className="h-9 shrink-0 border-t border-border bg-card/40 px-3 flex items-center justify-end gap-1.5">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  aria-label="Save query"
+                  disabled={isSavingQuery}
+                  onClick={openSaveDialog}
+                >
+                  <Save className="size-3.5" />
+                  Save
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Save query (Ctrl+S)</TooltipContent>
+            </Tooltip>
+
+            {isRunning ? (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
+                <Square data-icon="inline-start" className="size-3 text-destructive" />
+                Cancel
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => {
+                  setBottomTab("results");
+                  onRun(0, defaultTimeoutMs);
+                }}
+              >
+                <Play data-icon="inline-start" className="size-3" />
+                Run
+              </Button>
+            )}
           </div>
         </ResizablePanel>
 
@@ -460,7 +397,7 @@ export function QueryWorkbench({
                     className="size-9"
                     aria-label="Previous page"
                     disabled={isRunning || page === 0}
-                    onClick={() => onRun(page - 1, timeoutMs)}
+                    onClick={() => onRun(page - 1, defaultTimeoutMs)}
                   >
                     <ChevronLeft />
                   </Button>
@@ -470,7 +407,7 @@ export function QueryWorkbench({
                     className="size-9"
                     aria-label="Next page"
                     disabled={isRunning || !hasMore}
-                    onClick={() => onRun(page + 1, timeoutMs)}
+                    onClick={() => onRun(page + 1, defaultTimeoutMs)}
                   >
                     <ChevronRight />
                   </Button>

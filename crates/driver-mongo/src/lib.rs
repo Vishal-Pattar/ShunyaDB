@@ -112,6 +112,116 @@ async fn connect_client(
         .map_err(|e| AppError::ConnectionFailed(format!("MongoDB connect failed: {e}")))
 }
 
+/// Lists all databases on the configured `MongoDB` server.
+pub async fn list_databases(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    cancel: CancellationToken,
+) -> Result<Vec<String>, AppError> {
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let names = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.list_database_names().authorized_databases(true) => {
+            res.map_err(|e| AppError::ConnectionFailed(format!("MongoDB database list failed: {e}")))?
+        }
+    };
+    let mut readable = Vec::new();
+    for name in names {
+        if client.database(&name).list_collection_names().await.is_ok() {
+            readable.push(name);
+        }
+    }
+    readable.sort();
+    Ok(readable)
+}
+
+fn validate_mongo_collection_name(raw: &str) -> Result<&str, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.starts_with("system.") {
+        return Err(AppError::InvalidInput(format!(
+            "invalid MongoDB collection name: {trimmed}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Creates an empty `MongoDB` collection.
+pub async fn create_collection(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    name: &str,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let name = validate_mongo_collection_name(name)?;
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let db = client.database(profile.database.trim());
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = db.create_collection(name) => {
+            res.map_err(|e| AppError::InvalidInput(format!("create collection failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
+/// Renames a `MongoDB` collection using the `admin` `renameCollection` command.
+pub async fn rename_collection(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    old_name: &str,
+    new_name: &str,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let old_name = validate_mongo_collection_name(old_name)?;
+    let new_name = validate_mongo_collection_name(new_name)?;
+    let db_name = profile.database.trim();
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let mut cmd = Document::new();
+    cmd.insert("renameCollection", format!("{db_name}.{old_name}"));
+    cmd.insert("to", format!("{db_name}.{new_name}"));
+    let admin_db = client.database("admin");
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = admin_db.run_command(cmd) => {
+            res.map_err(|e| AppError::InvalidInput(format!("rename collection failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
+/// Drops a `MongoDB` collection.
+pub async fn drop_collection(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    name: &str,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let name = validate_mongo_collection_name(name)?;
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let coll = client
+        .database(profile.database.trim())
+        .collection::<Document>(name);
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = coll.drop() => {
+            res.map_err(|e| AppError::InvalidInput(format!("drop collection failed: {e}")))?;
+        }
+    };
+    Ok(())
+}
+
 /// Infers field structure by sampling up to 20 documents from a `MongoDB` collection.
 pub async fn describe_collection(
     profile: &ConnectionProfile,
@@ -144,6 +254,7 @@ pub async fn describe_collection(
             if !fields.iter().any(|f| f.name == key) {
                 fields.push(TableColumnInfo {
                     is_primary_key: key == "_id",
+                    is_foreign_key: false,
                     name: key,
                     data_type: bson_type_name(&value).to_owned(),
                     nullable: true,

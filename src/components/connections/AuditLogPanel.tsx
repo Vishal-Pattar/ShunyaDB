@@ -5,18 +5,13 @@ import {
   ChevronsLeft,
   ChevronsRight,
   History,
+  Info,
   RefreshCw,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { AuditEntry } from "@/bindings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -26,15 +21,17 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatRelativeTime, formatTimestamp, resolveTimezoneLabel } from "@/lib/formatTimestamp";
 
 interface AuditLogPanelProps {
   entries: AuditEntry[];
   total: number;
   page: number;
   pageSize: number;
+  timezone: string;
+  lastFetchedAt?: number | null;
   isLoading: boolean;
   onPageChange: (page: number) => void;
-  onPageSizeChange: (pageSize: number) => void;
   onRefresh: () => void;
   onClose: () => void;
 }
@@ -44,12 +41,22 @@ export function AuditLogPanel({
   total,
   page,
   pageSize,
+  timezone,
+  lastFetchedAt,
   isLoading,
   onPageChange,
-  onPageSizeChange,
   onRefresh,
   onClose,
 }: AuditLogPanelProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!lastFetchedAt) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [lastFetchedAt]);
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const start = total === 0 ? 0 : page * pageSize + 1;
   const end = Math.min(total, (page + 1) * pageSize);
@@ -102,7 +109,25 @@ export function AuditLogPanel({
             <Table className="text-sm">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Timestamp (UTC)</TableHead>
+                  <TableHead>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>Timestamp</span>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Timestamp timezone info"
+                            className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                          >
+                            <Info className="size-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          Converted to {resolveTimezoneLabel(timezone)}
+                        </TooltipContent>
+                      </Tooltip>
+                    </span>
+                  </TableHead>
                   <TableHead>Connection</TableHead>
                   <TableHead>Env</TableHead>
                   <TableHead>Kind</TableHead>
@@ -114,7 +139,7 @@ export function AuditLogPanel({
                 {entries.map((entry) => (
                   <TableRow key={entry.id}>
                     <TableCell className="whitespace-nowrap text-muted-foreground">
-                      {entry.timestampUtc.replace("T", " ").slice(0, 19)}
+                      {formatTimestamp(entry.timestampUtc, timezone)}
                     </TableCell>
                     <TableCell className="font-sans font-medium">{entry.connectionName}</TableCell>
                     <TableCell>
@@ -157,23 +182,23 @@ export function AuditLogPanel({
         </span>
 
         <div className="flex items-center gap-2 shrink-0">
-          <Select
-            value={String(pageSize)}
-            onValueChange={(val) => {
-              onPageSizeChange(Number(val));
-              onPageChange(0);
-            }}
-          >
-            <SelectTrigger aria-label="Rows per page" className="h-7 w-[92px] text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="25">25 / page</SelectItem>
-              <SelectItem value="50">50 / page</SelectItem>
-              <SelectItem value="100">100 / page</SelectItem>
-            </SelectContent>
-          </Select>
-
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-muted-foreground"
+                aria-label="Refresh audit log"
+                disabled={isLoading}
+                onClick={onRefresh}
+              >
+                <RefreshCw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                {lastFetchedAt ? formatRelativeTime(lastFetchedAt, nowMs) : "Refresh"}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Refresh audit log</TooltipContent>
+          </Tooltip>
           <span className="text-xs font-mono text-muted-foreground">
             Page {page + 1} of {totalPages}
           </span>

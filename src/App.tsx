@@ -1,9 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Command as CommandIcon, Menu, Plus, X } from "lucide-react";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import {
+  Command as CommandIcon,
+  Download,
+  FilePlus2,
+  FolderOpen,
+  Menu,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type ConnectionInput,
   type ConnectionTestResult,
+  type CreateColumnDef,
   commands,
   type DatabaseEngine,
   type ErrorPayload,
@@ -23,8 +35,28 @@ import { QueryWorkbench } from "@/components/query/QueryWorkbench";
 import { TableDataView } from "@/components/query/TableDataView";
 import { TableStructureView } from "@/components/query/TableStructureView";
 import { SettingsPanel } from "@/components/settings/SettingsPanel";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import {
   Sheet,
@@ -34,6 +66,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionUiStore } from "@/stores/sessionStore";
 
 function formatError(err: unknown): string {
@@ -53,6 +86,7 @@ interface TableTab {
   page: number;
   isLoading: boolean;
   result: QueryResult | null;
+  fetchedAt: number | null;
   error: string | null;
 }
 
@@ -79,11 +113,22 @@ interface QueryTab {
   savedQueryId: string | null;
 }
 
+function defaultQueryForEngine(engine?: DatabaseEngine): string {
+  switch (engine) {
+    case "mongoDb":
+      return "{}";
+    case "sqlite":
+      return "SELECT name, type\nFROM sqlite_master\nWHERE type IN ('table', 'view')\nORDER BY name;";
+    default:
+      return "SELECT table_schema, table_name\nFROM information_schema.tables\nWHERE table_schema = 'public'\nORDER BY table_name\nLIMIT 25;";
+  }
+}
+
 function createQueryTab(index: number, engine?: DatabaseEngine): QueryTab {
   return {
     id: `query-${index}`,
     title: `Query ${index}`,
-    queryText: engine === "mongoDb" ? "{}" : "SELECT 1;",
+    queryText: defaultQueryForEngine(engine),
     collectionName: "",
     mongoOperation: "find",
     page: 0,
@@ -127,11 +172,15 @@ export default function App() {
     tablePageSize,
     queryPageSize,
     defaultTimeoutMs,
+    timezone,
+    dbColors,
     toggleDark,
     setDark,
     setTablePageSize,
     setQueryPageSize,
     setDefaultTimeoutMs,
+    setTimezone,
+    setDbColor,
     openCreateDialog,
     openEditDialog,
     closeDialog,
@@ -154,6 +203,16 @@ export default function App() {
   const [tableTabs, setTableTabs] = useState<TableTab[]>([]);
   const [schemaTabs, setSchemaTabs] = useState<SchemaTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>("query-1");
+  const [createObjectOpen, setCreateObjectOpen] = useState(false);
+  const [newObjectName, setNewObjectName] = useState("");
+  const [newObjectColumns, setNewObjectColumns] = useState<CreateColumnDef[]>([
+    { name: "id", dataType: "INTEGER", nullable: false, isPrimaryKey: true },
+  ]);
+  const [renameObjectTarget, setRenameObjectTarget] = useState<SchemaItem | null>(null);
+  const [renameObjectName, setRenameObjectName] = useState("");
+  const [dropObjectTarget, setDropObjectTarget] = useState<SchemaItem | null>(null);
+  const [ddlError, setDdlError] = useState<string | null>(null);
+  const [ddlPending, setDdlPending] = useState(false);
   const activeQueryIdRef = useRef<string | null>(null);
   const openingTableRef = useRef<Set<string>>(new Set());
 
@@ -165,22 +224,13 @@ export default function App() {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
 
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((prev) => !prev);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        openCreateDialog();
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        setShowAuditLog(!showAuditLog);
-      }
-    };
+    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openCreateDialog, setShowAuditLog, showAuditLog]);
+  }, []);
 
   const connectionsQuery = useQuery({
     queryKey: ["connections"],
@@ -208,11 +258,10 @@ export default function App() {
   });
 
   const [auditPage, setAuditPage] = useState(0);
-  const [auditPageSize, setAuditPageSize] = useState(25);
 
   const auditLogQuery = useQuery({
-    queryKey: ["audit-log", auditPage, auditPageSize],
-    queryFn: () => commands.listAuditLog(auditPageSize, auditPage * auditPageSize),
+    queryKey: ["audit-log", auditPage, tablePageSize],
+    queryFn: () => commands.listAuditLog(tablePageSize, auditPage * tablePageSize),
     enabled: showAuditLog,
   });
 
@@ -270,7 +319,8 @@ export default function App() {
   });
 
   const connectMutation = useMutation({
-    mutationFn: (id: string) => commands.connectSession(id),
+    mutationFn: ({ id, database }: { id: string; database?: string }) =>
+      commands.connectSession(id, database ?? null),
     onSuccess: async (session) => {
       setSelectedSchemaItem(null);
       setSelectedTable(null);
@@ -424,7 +474,14 @@ export default function App() {
       setTableTabs((prev) =>
         prev.map((t) =>
           t.id === tab.id
-            ? { ...t, page: nextPage, isLoading: false, result: res, error: null }
+            ? {
+                ...t,
+                page: nextPage,
+                isLoading: false,
+                result: res,
+                fetchedAt: Date.now(),
+                error: null,
+              }
             : t,
         ),
       );
@@ -460,6 +517,7 @@ export default function App() {
       page: 0,
       isLoading: true,
       result: null,
+      fetchedAt: null,
       error: null,
     };
     setTableTabs((prev) => (prev.some((t) => t.id === tabId) ? prev : [...prev, newTab]));
@@ -471,6 +529,36 @@ export default function App() {
     const next = createQueryTab(index, activeProfile?.engine);
     setQueryTabs((prev) => [...prev, next]);
     setActiveTabId(next.id);
+  };
+
+  const handleImportQueryFile = async () => {
+    if (!activeProfile) return;
+    const isMongo = activeProfile.engine === "mongoDb";
+    const extension = isMongo ? "json" : "sql";
+    const path = await openFileDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: isMongo ? "MongoDB query" : "SQL query", extensions: [extension] }],
+    });
+    if (typeof path !== "string") return;
+    const content = await readTextFile(path);
+    updateQueryTab(activeQueryTab.id, (tab) => ({ ...tab, queryText: content }));
+    setActiveTabId(activeQueryTab.id);
+  };
+
+  const handleExportQueryFile = async () => {
+    if (!activeProfile) return;
+    const isMongo = activeProfile.engine === "mongoDb";
+    const extension = isMongo ? "json" : "sql";
+    let path = await saveFileDialog({
+      defaultPath: `${activeQueryTab.title}.${extension}`,
+      filters: [{ name: isMongo ? "MongoDB query" : "SQL query", extensions: [extension] }],
+    });
+    if (!path) return;
+    if (!path.toLowerCase().endsWith(`.${extension}`)) {
+      path += `.${extension}`;
+    }
+    await writeTextFile(path, activeQueryTab.queryText);
   };
 
   const handleCloseQueryTab = (tabId: string) => {
@@ -486,6 +574,29 @@ export default function App() {
     if (activeTabId === tabId) {
       const fallback = remaining[Math.max(0, idx - 1)] ?? remaining[0];
       if (fallback) setActiveTabId(fallback.id);
+    }
+  };
+
+  const handleMongoTableAction = async (tab: TableTab, operation: string, actionQuery: string) => {
+    if (!activeSession) return;
+    try {
+      await commands.executeQuery({
+        queryId: crypto.randomUUID(),
+        connectionId: activeSession.connectionId,
+        query: actionQuery,
+        collection: tab.name,
+        mongoOperation: operation,
+        page: 0,
+        pageSize: tablePageSize,
+        timeoutMs: 15_000,
+        destructiveConfirmed: false,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+      void fetchTableTabPage(tab, tab.page);
+    } catch (err) {
+      setTableTabs((prev) =>
+        prev.map((t) => (t.id === tab.id ? { ...t, error: formatError(err) } : t)),
+      );
     }
   };
 
@@ -571,10 +682,13 @@ export default function App() {
       schemaLoading={schemaQuery.isLoading}
       schemaError={schemaQuery.isError ? formatError(schemaQuery.error) : null}
       selectedSchemaItem={selectedSchemaItem}
+      dbColors={dbColors}
       testFeedback={testFeedback}
       isConnecting={connectMutation.isPending}
+      onSetDbColor={setDbColor}
+      onDismissTestFeedback={() => setTestFeedback(null)}
       onNewConnection={openCreateDialog}
-      onConnect={(id) => void connectMutation.mutateAsync(id)}
+      onConnect={(id, database) => void connectMutation.mutateAsync({ id, database })}
       onDisconnect={() => void disconnectMutation.mutateAsync()}
       onTest={(id) => void testMutation.mutateAsync(id)}
       onEdit={openEditDialog}
@@ -586,9 +700,43 @@ export default function App() {
             ? item.name
             : `${item.schema}.${item.name}`;
         setSelectedSchemaItem(fullName);
+        if (item.kind === "collection") {
+          updateQueryTab(activeQueryTab.id, (tab) => ({
+            ...tab,
+            collectionName: item.name,
+          }));
+        } else {
+          setSelectedTable({ schema: item.schema, name: item.name });
+          updateQueryTab(activeQueryTab.id, (tab) => ({
+            ...tab,
+            queryText: `SELECT * FROM ${fullName};`,
+          }));
+        }
       }}
       onOpenSchemaItem={handleOpenTableTab}
       onViewSchemaItem={handleOpenSchemaTab}
+      onCreateSchemaObject={() => {
+        setDdlError(null);
+        setNewObjectName("");
+        setNewObjectColumns([
+          {
+            name: "id",
+            dataType: activeProfile?.engine === "postgres" ? "SERIAL" : "INTEGER",
+            nullable: false,
+            isPrimaryKey: true,
+          },
+        ]);
+        setCreateObjectOpen(true);
+      }}
+      onRenameSchemaObject={(item) => {
+        setDdlError(null);
+        setRenameObjectTarget(item);
+        setRenameObjectName(item.name);
+      }}
+      onDropSchemaObject={(item) => {
+        setDdlError(null);
+        setDropObjectTarget(item);
+      }}
       onOpenCommands={() => setPaletteOpen(true)}
       onToggleTheme={toggleDark}
       onToggleAuditLog={() => setShowAuditLog(!showAuditLog)}
@@ -600,6 +748,179 @@ export default function App() {
   const activeSchemaTab = schemaTabs.find((t) => t.id === activeTabId) ?? null;
   const activeQueryTab =
     queryTabs.find((t) => t.id === activeTabId) ?? queryTabs[0] ?? createQueryTab(1);
+
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    if (mod && !e.shiftKey && !e.altKey && key === "k") {
+      e.preventDefault();
+      setPaletteOpen((prev) => !prev);
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && key === "n") {
+      e.preventDefault();
+      openCreateDialog();
+      return;
+    }
+    if (mod && e.shiftKey && !e.altKey && key === "l") {
+      e.preventDefault();
+      setShowAuditLog(!showAuditLog);
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key === ",") {
+      e.preventDefault();
+      setShowSettings(!showSettings);
+      return;
+    }
+    if (mod && e.shiftKey && !e.altKey && key === "t") {
+      e.preventDefault();
+      toggleDark();
+      return;
+    }
+    if (e.key === "Escape" && !paletteOpen && !dialogOpen && !pendingDestructive) {
+      if (showSettings) {
+        setShowSettings(false);
+        return;
+      }
+      if (showAuditLog) {
+        setShowAuditLog(false);
+        return;
+      }
+    }
+
+    if (!activeSession || !activeProfile || showSettings || showAuditLog) {
+      if (e.key === "F5" || (mod && !e.shiftKey && !e.altKey && key === "r")) {
+        if (showAuditLog) {
+          e.preventDefault();
+          void auditLogQuery.refetch();
+        }
+      } else if (e.altKey && !mod && showAuditLog) {
+        if (e.key === "ArrowLeft" && auditPage > 0) {
+          e.preventDefault();
+          setAuditPage(auditPage - 1);
+        } else if (
+          e.key === "ArrowRight" &&
+          auditPage + 1 < Math.max(1, Math.ceil((auditLogQuery.data?.total ?? 0) / tablePageSize))
+        ) {
+          e.preventDefault();
+          setAuditPage(auditPage + 1);
+        }
+      }
+      return;
+    }
+
+    if (mod && !e.shiftKey && !e.altKey && key === "t") {
+      e.preventDefault();
+      handleNewQueryTab();
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && key === "w") {
+      e.preventDefault();
+      if (activeSchemaTab) handleCloseSchemaTab(activeSchemaTab.id);
+      else if (activeTableTab) handleCloseTableTab(activeTableTab.id);
+      else if (queryTabs.length > 1) handleCloseQueryTab(activeQueryTab.id);
+      return;
+    }
+    if (mod && e.key === "Tab") {
+      e.preventDefault();
+      const allIds = [
+        ...queryTabs.map((t) => t.id),
+        ...tableTabs.map((t) => t.id),
+        ...schemaTabs.map((t) => t.id),
+      ];
+      if (allIds.length <= 1) return;
+      const idx = allIds.indexOf(activeTabId);
+      const nextIdx = e.shiftKey
+        ? (idx - 1 + allIds.length) % allIds.length
+        : (idx + 1) % allIds.length;
+      const nextId = allIds[nextIdx];
+      if (nextId) setActiveTabId(nextId);
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && key === "o") {
+      e.preventDefault();
+      void handleImportQueryFile();
+      return;
+    }
+    if (mod && e.shiftKey && !e.altKey && key === "e") {
+      e.preventDefault();
+      void handleExportQueryFile();
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && key === "s" && !activeTableTab && !activeSchemaTab) {
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent("shunyadb:save-query"));
+      return;
+    }
+    if (
+      mod &&
+      e.key === "Enter" &&
+      !activeTableTab &&
+      !activeSchemaTab &&
+      !runQueryMutation.isPending
+    ) {
+      e.preventDefault();
+      void runQueryMutation.mutate({
+        tabId: activeQueryTab.id,
+        nextPage: 0,
+        timeoutMs: defaultTimeoutMs,
+      });
+      return;
+    }
+    if (e.key === "F5" || (mod && !e.shiftKey && !e.altKey && key === "r")) {
+      e.preventDefault();
+      if (activeSchemaTab) void fetchSchemaTab(activeSchemaTab);
+      else if (activeTableTab) void fetchTableTabPage(activeTableTab, activeTableTab.page);
+      else void schemaQuery.refetch();
+      return;
+    }
+    if (e.altKey && !mod) {
+      if (e.key === "ArrowLeft") {
+        if (activeTableTab && !activeTableTab.isLoading && activeTableTab.page > 0) {
+          e.preventDefault();
+          void fetchTableTabPage(activeTableTab, activeTableTab.page - 1);
+        } else if (!activeTableTab && !activeSchemaTab && activeQueryTab.page > 0) {
+          e.preventDefault();
+          void runQueryMutation.mutate({
+            tabId: activeQueryTab.id,
+            nextPage: activeQueryTab.page - 1,
+            timeoutMs: defaultTimeoutMs,
+          });
+        }
+      } else if (e.key === "ArrowRight") {
+        if (activeTableTab && !activeTableTab.isLoading && activeTableTab.result?.data.hasMore) {
+          e.preventDefault();
+          void fetchTableTabPage(activeTableTab, activeTableTab.page + 1);
+        } else if (!activeTableTab && !activeSchemaTab && activeQueryTab.result?.data.hasMore) {
+          e.preventDefault();
+          void runQueryMutation.mutate({
+            tabId: activeQueryTab.id,
+            nextPage: activeQueryTab.page + 1,
+            timeoutMs: defaultTimeoutMs,
+          });
+        }
+      }
+    }
+  };
+
+  const activeTableStructureQuery = useQuery({
+    queryKey: [
+      "table-structure",
+      activeSession?.connectionId,
+      activeTableTab?.schema,
+      activeTableTab?.name,
+    ],
+    queryFn: () => {
+      if (!activeSession || !activeTableTab) return Promise.resolve([]);
+      return commands.getTableStructure(
+        activeSession.connectionId,
+        activeTableTab.schema,
+        activeTableTab.name,
+      );
+    },
+    enabled: Boolean(activeSession && activeTableTab && !activeTableTab.isCollection),
+  });
 
   const mobileSidebarDrawer = (
     <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
@@ -660,10 +981,12 @@ export default function App() {
                 tablePageSize={tablePageSize}
                 queryPageSize={queryPageSize}
                 defaultTimeoutMs={defaultTimeoutMs}
+                timezone={timezone}
                 onSetDark={setDark}
                 onSetTablePageSize={setTablePageSize}
                 onSetQueryPageSize={setQueryPageSize}
                 onSetDefaultTimeoutMs={setDefaultTimeoutMs}
+                onSetTimezone={setTimezone}
                 onOpenAuditLog={() => setShowAuditLog(true)}
                 onOpenCommands={() => setPaletteOpen(true)}
                 onClose={() => setShowSettings(false)}
@@ -673,107 +996,161 @@ export default function App() {
                 entries={auditLogQuery.data?.entries ?? []}
                 total={auditLogQuery.data?.total ?? 0}
                 page={auditPage}
-                pageSize={auditPageSize}
+                pageSize={tablePageSize}
+                timezone={timezone}
+                lastFetchedAt={auditLogQuery.dataUpdatedAt || null}
                 isLoading={auditLogQuery.isLoading}
                 onPageChange={setAuditPage}
-                onPageSizeChange={setAuditPageSize}
                 onRefresh={() => void auditLogQuery.refetch()}
                 onClose={() => setShowAuditLog(false)}
               />
             ) : activeSession && activeProfile ? (
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                 {/* VS Code-style Tab Bar */}
-                <div className="h-11 shrink-0 border-b border-border bg-sidebar flex items-center overflow-x-auto">
-                  <div className="md:hidden pl-1">{mobileSidebarDrawer}</div>
-                  {queryTabs.map((tab) => {
-                    const isActive = activeTabId === tab.id;
-                    return (
-                      <div
-                        key={tab.id}
-                        className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
-                          isActive
-                            ? "bg-background text-foreground border-t-2 border-t-primary"
-                            : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setActiveTabId(tab.id)}
-                          className="h-full pl-3.5 pr-2 text-xs font-medium"
+                <div className="h-11 shrink-0 border-b border-border bg-sidebar flex items-center justify-between">
+                  <div className="flex-1 min-w-0 h-full flex items-center overflow-x-auto">
+                    <div className="md:hidden pl-1">{mobileSidebarDrawer}</div>
+                    {queryTabs.map((tab) => {
+                      const isActive = activeTabId === tab.id;
+                      return (
+                        <div
+                          key={tab.id}
+                          className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
+                            isActive
+                              ? "bg-background text-foreground border-t-2 border-t-primary"
+                              : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                          }`}
                         >
-                          {tab.title}
-                        </button>
-                        {queryTabs.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTabId(tab.id)}
+                            className="h-full pl-3.5 pr-2 text-xs font-medium"
+                          >
+                            {tab.title}
+                          </button>
+                          {queryTabs.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Close ${tab.title}`}
+                              onClick={() => handleCloseQueryTab(tab.id)}
+                              className="mr-1.5 rounded p-0.5 hover:bg-muted text-muted-foreground hover:text-foreground"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {tableTabs.map((tab) => {
+                      const isActive = activeTabId === tab.id;
+                      return (
+                        <div
+                          key={tab.id}
+                          className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
+                            isActive
+                              ? "bg-background text-foreground border-t-2 border-t-primary"
+                              : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveTabId(tab.id)}
+                            className="h-full pl-3 pr-1.5 text-xs font-mono"
+                          >
+                            {tab.title}
+                          </button>
                           <button
                             type="button"
                             aria-label={`Close ${tab.title}`}
-                            onClick={() => handleCloseQueryTab(tab.id)}
+                            onClick={() => handleCloseTableTab(tab.id)}
                             className="mr-1.5 rounded p-0.5 hover:bg-muted text-muted-foreground hover:text-foreground"
                           >
                             <X className="size-3" />
                           </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {tableTabs.map((tab) => {
-                    const isActive = activeTabId === tab.id;
-                    return (
-                      <div
-                        key={tab.id}
-                        className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
-                          isActive
-                            ? "bg-background text-foreground border-t-2 border-t-primary"
-                            : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setActiveTabId(tab.id)}
-                          className="h-full pl-3 pr-1.5 text-xs font-mono"
+                        </div>
+                      );
+                    })}
+                    {schemaTabs.map((tab) => {
+                      const isActive = activeTabId === tab.id;
+                      return (
+                        <div
+                          key={tab.id}
+                          className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
+                            isActive
+                              ? "bg-background text-foreground border-t-2 border-t-primary"
+                              : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                          }`}
                         >
-                          {tab.title}
-                        </button>
-                        <button
+                          <button
+                            type="button"
+                            onClick={() => setActiveTabId(tab.id)}
+                            className="h-full pl-3 pr-1.5 text-xs font-mono"
+                          >
+                            {tab.title}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Close ${tab.title}`}
+                            onClick={() => handleCloseSchemaTab(tab.id)}
+                            className="mr-1.5 rounded p-0.5 hover:bg-muted text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="shrink-0 h-full flex items-center gap-1 px-2 border-l border-border">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
                           type="button"
-                          aria-label={`Close ${tab.title}`}
-                          onClick={() => handleCloseTableTab(tab.id)}
-                          className="mr-1.5 rounded p-0.5 hover:bg-muted text-muted-foreground hover:text-foreground"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          aria-label="New query"
+                          onClick={handleNewQueryTab}
                         >
-                          <X className="size-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {schemaTabs.map((tab) => {
-                    const isActive = activeTabId === tab.id;
-                    return (
-                      <div
-                        key={tab.id}
-                        className={`h-full flex items-center border-r border-border shrink-0 transition-colors ${
-                          isActive
-                            ? "bg-background text-foreground border-t-2 border-t-primary"
-                            : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
-                        }`}
-                      >
-                        <button
+                          <FilePlus2 className="size-3.5" />
+                          New Query
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Open a new query tab</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
                           type="button"
-                          onClick={() => setActiveTabId(tab.id)}
-                          className="h-full pl-3 pr-1.5 text-xs font-mono"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          aria-label="Import query"
+                          onClick={() => void handleImportQueryFile()}
                         >
-                          {tab.title}
-                        </button>
-                        <button
+                          <FolderOpen className="size-3.5" />
+                          Import
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Import query from file</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
                           type="button"
-                          aria-label={`Close ${tab.title}`}
-                          onClick={() => handleCloseSchemaTab(tab.id)}
-                          className="mr-1.5 rounded p-0.5 hover:bg-muted text-muted-foreground hover:text-foreground"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          aria-label="Export query"
+                          onClick={() => void handleExportQueryFile()}
                         >
-                          <X className="size-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
+                          <Download className="size-3.5" />
+                          Export
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Export query to file</TooltipContent>
+                    </Tooltip>
+                  </div>
                 </div>
 
                 <div className="flex-1 min-h-0">
@@ -781,6 +1158,7 @@ export default function App() {
                     <TableStructureView
                       title={activeSchemaTab.title}
                       isCollection={activeSchemaTab.isCollection}
+                      isReadOnly={activeSession.isReadOnly}
                       columns={activeSchemaTab.columns}
                       isLoading={activeSchemaTab.isLoading}
                       errorMessage={activeSchemaTab.error}
@@ -792,6 +1170,39 @@ export default function App() {
                           kind: activeSchemaTab.isCollection ? "collection" : "table",
                         })
                       }
+                      onAddColumn={async (column) => {
+                        await commands.alterTableColumn({
+                          connectionId: activeSession.connectionId,
+                          schema: activeSchemaTab.schema,
+                          table: activeSchemaTab.name,
+                          operation: { action: "add", column },
+                        });
+                        await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                        await queryClient.invalidateQueries({ queryKey: ["table-structure"] });
+                        void fetchSchemaTab(activeSchemaTab);
+                      }}
+                      onRenameColumn={async (oldName, newName) => {
+                        await commands.alterTableColumn({
+                          connectionId: activeSession.connectionId,
+                          schema: activeSchemaTab.schema,
+                          table: activeSchemaTab.name,
+                          operation: { action: "rename", old_name: oldName, new_name: newName },
+                        });
+                        await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                        await queryClient.invalidateQueries({ queryKey: ["table-structure"] });
+                        void fetchSchemaTab(activeSchemaTab);
+                      }}
+                      onDropColumn={async (name) => {
+                        await commands.alterTableColumn({
+                          connectionId: activeSession.connectionId,
+                          schema: activeSchemaTab.schema,
+                          table: activeSchemaTab.name,
+                          operation: { action: "drop", name, destructive_confirmed: true },
+                        });
+                        await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                        await queryClient.invalidateQueries({ queryKey: ["table-structure"] });
+                        void fetchSchemaTab(activeSchemaTab);
+                      }}
                     />
                   ) : activeTableTab ? (
                     <TableDataView
@@ -800,6 +1211,8 @@ export default function App() {
                       page={activeTableTab.page}
                       isLoading={activeTableTab.isLoading}
                       result={activeTableTab.result}
+                      structure={activeTableStructureQuery.data}
+                      lastFetchedAt={activeTableTab.fetchedAt}
                       errorMessage={activeTableTab.error}
                       onFetchPage={(nextPage) => void fetchTableTabPage(activeTableTab, nextPage)}
                       onViewSchema={() =>
@@ -808,6 +1221,9 @@ export default function App() {
                           name: activeTableTab.name,
                           kind: activeTableTab.isCollection ? "collection" : "table",
                         })
+                      }
+                      onMongoDocumentAction={(operation, actionQuery) =>
+                        void handleMongoTableAction(activeTableTab, operation, actionQuery)
                       }
                       onInlineSave={async (column, newValue, pkColumn, pkValue) => {
                         await commands.updateCell({
@@ -829,6 +1245,9 @@ export default function App() {
                       dark={dark}
                       queryText={activeQueryTab.queryText}
                       collectionName={activeQueryTab.collectionName}
+                      collections={(schemaQuery.data ?? [])
+                        .filter((item) => item.kind === "collection")
+                        .map((item) => item.name)}
                       mongoOperation={activeQueryTab.mongoOperation}
                       selectedTable={selectedTable}
                       page={activeQueryTab.page}
@@ -888,7 +1307,6 @@ export default function App() {
                           collection: activeQueryTab.collectionName.trim() || null,
                         });
                       }}
-                      onNewQuery={handleNewQueryTab}
                       onDeleteSavedQuery={async (id) => {
                         await deleteSavedQueryMutation.mutateAsync(id);
                       }}
@@ -988,13 +1406,292 @@ export default function App() {
         }}
       />
 
+      <Dialog open={createObjectOpen} onOpenChange={setCreateObjectOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              New {activeProfile?.engine === "mongoDb" ? "collection" : "table"}
+            </DialogTitle>
+            <DialogDescription>
+              Create a new {activeProfile?.engine === "mongoDb" ? "collection" : "table"} in{" "}
+              {activeSession?.database || activeSession?.connectionName}.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!activeSession || !newObjectName.trim()) return;
+              setDdlPending(true);
+              setDdlError(null);
+              try {
+                await commands.createSchemaObject({
+                  connectionId: activeSession.connectionId,
+                  schema: activeProfile?.engine === "sqlite" ? "main" : "public",
+                  name: newObjectName.trim(),
+                  columns: activeProfile?.engine === "mongoDb" ? [] : newObjectColumns,
+                });
+                setCreateObjectOpen(false);
+                await queryClient.invalidateQueries({ queryKey: ["schema"] });
+                await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+              } catch (err) {
+                setDdlError(formatError(err));
+              } finally {
+                setDdlPending(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="new-object-name">
+                Name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="new-object-name"
+                required
+                value={newObjectName}
+                onChange={(e) => setNewObjectName(e.target.value)}
+                placeholder={
+                  activeProfile?.engine === "mongoDb" ? "e.g. users" : "e.g. user_events"
+                }
+                className="font-mono"
+              />
+            </div>
+
+            {activeProfile?.engine !== "mongoDb" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label>Columns</Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    onClick={() =>
+                      setNewObjectColumns((prev) => [
+                        ...prev,
+                        { name: "", dataType: "TEXT", nullable: true, isPrimaryKey: false },
+                      ])
+                    }
+                  >
+                    <Plus className="size-3.5" />
+                    Add column
+                  </Button>
+                </div>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {newObjectColumns.map((col, idx) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: ordered draft column rows
+                    <div key={idx} className="flex items-center gap-2">
+                      <Input
+                        placeholder="Column name"
+                        value={col.name}
+                        onChange={(e) =>
+                          setNewObjectColumns((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, name: e.target.value } : c)),
+                          )
+                        }
+                        className="h-8 font-mono text-xs"
+                      />
+                      <Input
+                        placeholder="Type (TEXT, INTEGER)"
+                        value={col.dataType}
+                        onChange={(e) =>
+                          setNewObjectColumns((prev) =>
+                            prev.map((c, i) =>
+                              i === idx ? { ...c, dataType: e.target.value } : c,
+                            ),
+                          )
+                        }
+                        className="h-8 w-32 font-mono text-xs"
+                      />
+                      <label className="flex items-center gap-1 text-xs shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={col.isPrimaryKey}
+                          onChange={(e) =>
+                            setNewObjectColumns((prev) =>
+                              prev.map((c, i) =>
+                                i === idx ? { ...c, isPrimaryKey: e.target.checked } : c,
+                              ),
+                            )
+                          }
+                        />
+                        PK
+                      </label>
+                      {newObjectColumns.length > 1 && (
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-8 shrink-0 text-destructive"
+                          aria-label="Remove column"
+                          onClick={() =>
+                            setNewObjectColumns((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {ddlError && (
+              <p role="alert" className="text-sm text-destructive">
+                {ddlError}
+              </p>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateObjectOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={ddlPending || !newObjectName.trim()}>
+                Create
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(renameObjectTarget)}
+        onOpenChange={(open) => !open && setRenameObjectTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Rename {renameObjectTarget?.kind === "collection" ? "collection" : "table"}
+            </DialogTitle>
+            <DialogDescription>Rename {renameObjectTarget?.name} to a new name.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!activeSession || !renameObjectTarget || !renameObjectName.trim()) return;
+              setDdlPending(true);
+              setDdlError(null);
+              try {
+                await commands.renameSchemaObject({
+                  connectionId: activeSession.connectionId,
+                  schema: renameObjectTarget.schema,
+                  oldName: renameObjectTarget.name,
+                  newName: renameObjectName.trim(),
+                  kind: renameObjectTarget.kind,
+                });
+                const oldTabId = `table:${renameObjectTarget.schema}.${renameObjectTarget.name}`;
+                const oldSchemaTabId = `schema:${renameObjectTarget.schema}.${renameObjectTarget.name}`;
+                handleCloseTableTab(oldTabId);
+                handleCloseSchemaTab(oldSchemaTabId);
+                setRenameObjectTarget(null);
+                await queryClient.invalidateQueries({ queryKey: ["schema"] });
+                await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+              } catch (err) {
+                setDdlError(formatError(err));
+              } finally {
+                setDdlPending(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="rename-object-name">
+                New name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="rename-object-name"
+                required
+                value={renameObjectName}
+                onChange={(e) => setRenameObjectName(e.target.value)}
+                className="font-mono"
+              />
+            </div>
+            {ddlError && (
+              <p role="alert" className="text-sm text-destructive">
+                {ddlError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRenameObjectTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={ddlPending || !renameObjectName.trim()}>
+                Rename
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={Boolean(dropObjectTarget)}
+        onOpenChange={(open) => !open && setDropObjectTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Delete {dropObjectTarget?.kind === "collection" ? "collection" : "table"} &ldquo;
+              {dropObjectTarget?.name}&rdquo;?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently drops {dropObjectTarget?.name} and all of its data.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {ddlError && (
+            <p role="alert" className="text-sm text-destructive">
+              {ddlError}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={ddlPending}
+              onClick={async (e) => {
+                e.preventDefault();
+                if (!activeSession || !dropObjectTarget) return;
+                setDdlPending(true);
+                setDdlError(null);
+                try {
+                  await commands.dropSchemaObject({
+                    connectionId: activeSession.connectionId,
+                    schema: dropObjectTarget.schema,
+                    name: dropObjectTarget.name,
+                    kind: dropObjectTarget.kind,
+                    destructiveConfirmed: true,
+                  });
+                  handleCloseTableTab(`table:${dropObjectTarget.schema}.${dropObjectTarget.name}`);
+                  handleCloseSchemaTab(
+                    `schema:${dropObjectTarget.schema}.${dropObjectTarget.name}`,
+                  );
+                  setDropObjectTarget(null);
+                  await queryClient.invalidateQueries({ queryKey: ["schema"] });
+                  await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                } catch (err) {
+                  setDdlError(formatError(err));
+                } finally {
+                  setDdlPending(false);
+                }
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         connections={connections}
         dark={dark}
-        onConnect={(id) => void connectMutation.mutateAsync(id)}
+        onConnect={(id) => void connectMutation.mutateAsync({ id })}
         onNewConnection={openCreateDialog}
+        onNewQuery={activeSession ? handleNewQueryTab : undefined}
+        onImportQuery={activeSession ? () => void handleImportQueryFile() : undefined}
+        onExportQuery={activeSession ? () => void handleExportQueryFile() : undefined}
+        onOpenSettings={() => setShowSettings(true)}
         onToggleAuditLog={() => setShowAuditLog(!showAuditLog)}
         onToggleTheme={toggleDark}
       />

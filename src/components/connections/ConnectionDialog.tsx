@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { parseConnectionUrl } from "@/lib/parseConnectionUrl";
 
 interface ConnectionDialogProps {
@@ -41,14 +42,6 @@ const DEFAULT_PORTS: Record<DatabaseEngine, number> = {
   mongoDb: 27017,
   sqlite: 0,
 };
-
-function redactUrlCredentials(value: string): string {
-  return value.replace(
-    /^([a-z][a-z\d+.-]*:\/\/)([^/?#@]+)@/i,
-    (_match, scheme: string, credentials: string) =>
-      `${scheme}${credentials.includes(":") ? "*****:*****" : "*****"}@`,
-  );
-}
 
 export function ConnectionDialog({
   open,
@@ -68,13 +61,11 @@ export function ConnectionDialog({
   const [sslMode, setSslMode] = useState<SslMode>("prefer");
   const [secret, setSecret] = useState("");
   const [importUrl, setImportUrl] = useState("");
-  const [isImportUrlFocused, setIsImportUrlFocused] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setImportUrl("");
-    setIsImportUrlFocused(false);
     setUrlError(null);
     if (editing) {
       setName(editing.name);
@@ -153,40 +144,40 @@ export function ConnectionDialog({
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-5">
-          <details className="group rounded-lg border border-border bg-muted/30 px-4 py-3">
-            <summary className="cursor-pointer text-sm font-medium marker:text-muted-foreground">
-              Import connection URL
-            </summary>
-            <div className="mt-3 flex flex-col gap-2">
-              <div className="flex items-center gap-2">
-                <Input
-                  id="conn-import-url"
-                  type="text"
-                  aria-label="Connection URL"
-                  placeholder="Paste connection URL"
-                  autoComplete="off"
-                  value={isImportUrlFocused ? importUrl : redactUrlCredentials(importUrl)}
-                  onFocus={() => setIsImportUrlFocused(true)}
-                  onBlur={() => setIsImportUrlFocused(false)}
-                  onChange={(e) => setImportUrl(e.target.value)}
-                  className="font-mono"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={!importUrl.trim()}
-                  onClick={() => handleImportUrl()}
-                >
-                  Import
-                </Button>
-              </div>
-              {urlError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {urlError}
-                </p>
-              )}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="conn-import-url">Connection URL</Label>
+            <div className="flex items-start gap-2">
+              <Textarea
+                id="conn-import-url"
+                rows={2}
+                aria-label="Connection URL"
+                placeholder="Paste postgres://, mongodb://, or sqlite:// URL"
+                autoComplete="off"
+                value={importUrl}
+                onChange={(e) => setImportUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleImportUrl();
+                  }
+                }}
+                className="min-h-14 resize-none font-mono text-xs break-all"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={!importUrl.trim()}
+                onClick={() => handleImportUrl()}
+              >
+                Import
+              </Button>
             </div>
-          </details>
+            {urlError && (
+              <p role="alert" className="text-sm text-destructive">
+                {urlError}
+              </p>
+            )}
+          </div>
 
           <section className="flex flex-col gap-4" aria-labelledby="connection-details-heading">
             <div>
@@ -213,7 +204,9 @@ export function ConnectionDialog({
                 </Select>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="conn-name">Connection name</Label>
+                <Label htmlFor="conn-name">
+                  Connection name <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="conn-name"
                   required
@@ -227,7 +220,9 @@ export function ConnectionDialog({
             {!isSqlite && (
               <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="conn-host">Host</Label>
+                  <Label htmlFor="conn-host">
+                    Host <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="conn-host"
                     required
@@ -237,7 +232,9 @@ export function ConnectionDialog({
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="conn-port">Port</Label>
+                  <Label htmlFor="conn-port">
+                    Port <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="conn-port"
                     type="number"
@@ -252,11 +249,16 @@ export function ConnectionDialog({
             )}
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="conn-db">{isSqlite ? "Database file" : "Database name"}</Label>
+              <Label htmlFor="conn-db">
+                {isSqlite ? "Database file" : "Database name"}
+                {isSqlite && <span className="text-destructive"> *</span>}
+              </Label>
               <Input
                 id="conn-db"
-                required
-                placeholder={isSqlite ? "C:\\data\\local.db" : "e.g. app_database"}
+                required={isSqlite}
+                placeholder={
+                  isSqlite ? "C:\\data\\local.db" : "Optional (leave blank to list all databases)"
+                }
                 value={database}
                 onChange={(e) => setDatabase(e.target.value)}
               />
@@ -264,10 +266,7 @@ export function ConnectionDialog({
           </section>
 
           {!isSqlite && (
-            <section
-              className="flex flex-col gap-4 border-t border-border pt-4"
-              aria-labelledby="authentication-heading"
-            >
+            <section className="flex flex-col gap-4" aria-labelledby="authentication-heading">
               <div>
                 <h3 id="authentication-heading" className="text-sm font-semibold">
                   Authentication & security
@@ -333,7 +332,7 @@ export function ConnectionDialog({
           )}
 
           {isSqlite && (
-            <section className="flex flex-col gap-1.5 border-t border-border pt-4">
+            <section className="flex flex-col gap-1.5">
               <Label htmlFor="conn-environment">Environment</Label>
               <Select
                 value={environment}
@@ -360,7 +359,7 @@ export function ConnectionDialog({
             </div>
           )}
 
-          <DialogFooter className="sticky bottom-0 -mx-1 border-t border-border bg-popover px-1 pt-4">
+          <DialogFooter className="sticky bottom-0 -mx-1 bg-popover px-1 pt-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
               Cancel
             </Button>

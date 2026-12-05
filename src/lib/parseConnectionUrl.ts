@@ -1,4 +1,19 @@
-import type { DatabaseEngine, SslMode } from "@/bindings";
+import type { ConnectionProfile, DatabaseEngine, SslMode } from "@/bindings";
+
+export function formatConnectionUrl(conn: ConnectionProfile): string {
+  if (conn.engine === "sqlite") {
+    return `sqlite://${conn.database}`;
+  }
+  const userPart = conn.username ? `${encodeURIComponent(conn.username)}@` : "";
+  const dbPath = conn.database ? `/${conn.database}` : "";
+  if (conn.engine === "mongoDb") {
+    return `mongodb://${userPart}${conn.host}:${conn.port}${dbPath}`;
+  }
+  const sslParam =
+    conn.sslMode === "verifyFull" ? "verify-full" : conn.sslMode !== "prefer" ? conn.sslMode : null;
+  const query = sslParam ? `?sslmode=${sslParam}` : "";
+  return `postgresql://${userPart}${conn.host}:${conn.port}${dbPath}${query}`;
+}
 
 export interface ParsedConnectionUrl {
   name: string;
@@ -48,7 +63,8 @@ export function parseConnectionUrl(rawUrl: string): ParsedConnectionUrl {
   if (protocol === "postgres:" || protocol === "postgresql:") {
     const host = parsed.hostname || "localhost";
     const port = parsed.port ? Number(parsed.port) : 5432;
-    const database = parsed.pathname.replace(/^\//, "") || "postgres";
+    const resolvedPort = Number.isFinite(port) && port > 0 ? port : 5432;
+    const database = parsed.pathname.replace(/^\//, "");
     const username = decodeURIComponent(parsed.username || "");
     const sslParam = parsed.searchParams.get("sslmode")?.toLowerCase();
     const sslMode: SslMode =
@@ -61,10 +77,10 @@ export function parseConnectionUrl(rawUrl: string): ParsedConnectionUrl {
             : "prefer";
 
     return {
-      name: `${database} (${host})`,
+      name: database ? `${database} (${host})` : `${host}:${resolvedPort}`,
       engine: "postgres",
       host,
-      port: Number.isFinite(port) && port > 0 ? port : 5432,
+      port: resolvedPort,
       database,
       username,
       sslMode,
@@ -75,17 +91,18 @@ export function parseConnectionUrl(rawUrl: string): ParsedConnectionUrl {
   if (protocol === "mongodb:" || protocol === "mongodb+srv:") {
     const host = parsed.hostname || "localhost";
     const port = parsed.port ? Number(parsed.port) : 27017;
-    const database = parsed.pathname.replace(/^\//, "") || "admin";
+    const resolvedPort = Number.isFinite(port) && port > 0 ? port : 27017;
+    const database = parsed.pathname.replace(/^\//, "");
     const username = decodeURIComponent(parsed.username || "");
     const tlsParam = parsed.searchParams.get("tls") ?? parsed.searchParams.get("ssl");
     const sslMode: SslMode =
       protocol === "mongodb+srv:" || tlsParam === "true" ? "require" : "prefer";
 
     return {
-      name: `${database} (${host})`,
+      name: database ? `${database} (${host})` : `${host}:${resolvedPort}`,
       engine: "mongoDb",
       host,
-      port: Number.isFinite(port) && port > 0 ? port : 27017,
+      port: resolvedPort,
       database,
       username,
       sslMode,

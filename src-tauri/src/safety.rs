@@ -8,10 +8,20 @@ pub struct SafetyManager {
 }
 
 impl SafetyManager {
-    pub async fn set_active(&self, profile: &ConnectionProfile) -> SessionSafetyState {
+    pub async fn set_active(
+        &self,
+        profile: &ConnectionProfile,
+        database_override: Option<&str>,
+    ) -> SessionSafetyState {
+        let effective_db = database_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| profile.database.trim())
+            .to_owned();
         let state = SessionSafetyState::new(
             profile.id.clone(),
             profile.name.clone(),
+            effective_db,
             profile.environment,
             profile.read_only_default,
         );

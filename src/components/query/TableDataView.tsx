@@ -1,7 +1,13 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { ChevronLeft, ChevronRight, Columns3, Download, RefreshCw } from "lucide-react";
-import { useState } from "react";
-import { commands, type ExportFormat, type QueryResult, type SessionSafetyState } from "@/bindings";
+import { useEffect, useState } from "react";
+import {
+  commands,
+  type ExportFormat,
+  type QueryResult,
+  type SessionSafetyState,
+  type TableColumnInfo,
+} from "@/bindings";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -10,6 +16,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { formatRelativeTime } from "@/lib/formatTimestamp";
 import { DataGrid } from "./DataGrid";
 import { DocumentList } from "./DocumentList";
 import { JsonInspector } from "./JsonInspector";
@@ -20,9 +28,12 @@ interface TableDataViewProps {
   page: number;
   isLoading: boolean;
   result: QueryResult | null;
+  structure?: TableColumnInfo[];
+  lastFetchedAt?: number | null;
   errorMessage: string | null;
   onFetchPage: (page: number) => void;
   onViewSchema: () => void;
+  onMongoDocumentAction?: (operation: string, queryText: string) => void;
   onInlineSave: (
     column: string,
     newValue: string | null,
@@ -37,13 +48,24 @@ export function TableDataView({
   page,
   isLoading,
   result,
+  structure,
+  lastFetchedAt,
   errorMessage,
   onFetchPage,
   onViewSchema,
+  onMongoDocumentAction,
   onInlineSave,
 }: TableDataViewProps) {
   const [inspectedJson, setInspectedJson] = useState<{ title: string; raw: string } | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!lastFetchedAt) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [lastFetchedAt]);
 
   const hasMore = result ? result.data.hasMore : false;
   const elapsedMs = result ? result.data.elapsedMs : null;
@@ -83,13 +105,18 @@ export function TableDataView({
           {result.type === "relational" ? (
             <DataGrid
               data={result.data}
+              structure={structure}
               isReadOnly={session.isReadOnly}
               canInlineEdit
               onInspectJson={(t, raw) => setInspectedJson({ title: t, raw })}
               onInlineSave={onInlineSave}
             />
           ) : (
-            <DocumentList data={result.data} />
+            <DocumentList
+              data={result.data}
+              readOnly={session.isReadOnly}
+              onMongoDocumentAction={onMongoDocumentAction}
+            />
           )}
         </div>
       ) : (
@@ -120,16 +147,22 @@ export function TableDataView({
             <Columns3 className="size-3" />
             Schema
           </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7"
-            aria-label="Refresh table"
-            disabled={isLoading}
-            onClick={() => onFetchPage(page)}
-          >
-            <RefreshCw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[11px] text-muted-foreground"
+                aria-label="Refresh table"
+                disabled={isLoading}
+                onClick={() => onFetchPage(page)}
+              >
+                <RefreshCw className={`size-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                {lastFetchedAt ? formatRelativeTime(lastFetchedAt, nowMs) : "Refresh"}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Refresh table</TooltipContent>
+          </Tooltip>
           {result && (
             <>
               <Button
