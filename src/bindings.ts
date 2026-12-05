@@ -16,6 +16,15 @@ export const commands = {
 	unlockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("unlock_prod_writes", { connectionId }, options),
 	lockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("lock_prod_writes", { connectionId }, options),
 	listAuditLog: (limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AuditEntry[]>("list_audit_log", { limit }, options),
+	listSchemaItems: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SchemaItem[]>("list_schema_items", { connectionId }, options),
+	executeQuery: (request: QueryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueryResult>("execute_query", { request }, options),
+	cancelQuery: (queryId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_query", { queryId }, options),
+	updateCell: (request: CellUpdateRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_cell", { request }, options),
+	listQueryHistory: (limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<QueryHistoryItem_Serialize[]>("list_query_history", { limit }, options),
+	listSavedQueries: (options?: InvokeOptions) => __TAURI_INVOKE<SavedQuery_Serialize[]>("list_saved_queries", undefined, options),
+	saveQueryItem: (input: SaveQueryInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SavedQuery_Serialize>("save_query_item", { input }, options),
+	deleteSavedQuery: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_saved_query", { id }, options),
+	exportQueryResult: (path: string, format: ExportFormat, result: QueryResult, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_query_result", { path, format, result }, options),
 };
 
 /* Types */
@@ -40,6 +49,40 @@ export type AuditEntry = {
 	statementKind: StatementKind,
 	statementPreview: string,
 	status: string,
+};
+
+/**  Safe parameterized single-cell update request for relational tables. */
+export type CellUpdateRequest = CellUpdateRequest_Serialize | CellUpdateRequest_Deserialize;
+
+/**  Safe parameterized single-cell update request for relational tables. */
+export type CellUpdateRequest_Deserialize = {
+	connectionId: string,
+	schema: string,
+	table: string,
+	column: string,
+	newValue?: string | null,
+	pkColumn: string,
+	pkValue: string,
+};
+
+/**  Safe parameterized single-cell update request for relational tables. */
+export type CellUpdateRequest_Serialize = {
+	connectionId: string,
+	schema: string,
+	table: string,
+	column: string,
+	newValue: string | null,
+	pkColumn: string,
+	pkValue: string,
+};
+
+/**  Lossless relational cell value (large integers/timestamps/UUIDs use `Text`). */
+export type CellValue = { kind: "null" } | { kind: "bool"; value: boolean } | { kind: "int"; value: number } | { kind: "float"; value: number | null } | { kind: "text"; value: string } | { kind: "json"; value: string };
+
+/**  Column descriptor for relational query results. */
+export type ColumnMeta = {
+	name: string,
+	dataType: string,
 };
 
 /**  Input payload for creating or updating a connection profile. */
@@ -105,6 +148,15 @@ export type ConnectionTestResult = {
 /**  Supported database engines. */
 export type DatabaseEngine = "postgres" | "mongoDb" | "sqlite";
 
+/**  Paginated native document result page (`MongoDB`). */
+export type DocumentPage = {
+	documents: string[],
+	page: number,
+	pageSize: number,
+	hasMore: boolean,
+	elapsedMs: number,
+};
+
 /**  Target environment for a saved database connection. */
 export type EnvironmentTag = "dev" | "staging" | "prod";
 
@@ -118,6 +170,140 @@ export type ErrorPayload = {
 	retryable: boolean,
 };
 
+/**  Export format for query results. */
+export type ExportFormat = "csv" | "json";
+
+/**  Executed query history entry stored in local SQLite. */
+export type QueryHistoryItem = QueryHistoryItem_Serialize | QueryHistoryItem_Deserialize;
+
+/**  Executed query history entry stored in local SQLite. */
+export type QueryHistoryItem_Deserialize = {
+	id: string,
+	connectionId: string,
+	connectionName: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection?: string | null,
+	executedAtUtc: string,
+	status: string,
+	elapsedMs: number,
+};
+
+/**  Executed query history entry stored in local SQLite. */
+export type QueryHistoryItem_Serialize = {
+	id: string,
+	connectionId: string,
+	connectionName: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection: string | null,
+	executedAtUtc: string,
+	status: string,
+	elapsedMs: number,
+};
+
+/**  Request payload for executing a paginated, cancellable query. */
+export type QueryRequest = QueryRequest_Serialize | QueryRequest_Deserialize;
+
+/**  Request payload for executing a paginated, cancellable query. */
+export type QueryRequest_Deserialize = {
+	queryId: string,
+	connectionId: string,
+	query: string,
+	/**  Target collection name for `MongoDB` queries (optional for SQL). */
+	collection?: string | null,
+	/**  `MongoDB` operation (`find`, `insertOne`, `deleteMany`, `drop`, etc.). */
+	mongoOperation?: string | null,
+	page: number,
+	pageSize: number,
+	timeoutMs: number,
+	destructiveConfirmed: boolean,
+};
+
+/**  Request payload for executing a paginated, cancellable query. */
+export type QueryRequest_Serialize = {
+	queryId: string,
+	connectionId: string,
+	query: string,
+	/**  Target collection name for `MongoDB` queries (optional for SQL). */
+	collection: string | null,
+	/**  `MongoDB` operation (`find`, `insertOne`, `deleteMany`, `drop`, etc.). */
+	mongoOperation: string | null,
+	page: number,
+	pageSize: number,
+	timeoutMs: number,
+	destructiveConfirmed: boolean,
+};
+
+/**  Engine-native query result (never flattens `MongoDB` documents into fake rows). */
+export type QueryResult = { type: "relational"; data: RowPage } | { type: "documents"; data: DocumentPage };
+
+/**  Paginated relational result page (`PostgreSQL` / `SQLite`). */
+export type RowPage = {
+	columns: ColumnMeta[],
+	rows: CellValue[][],
+	page: number,
+	pageSize: number,
+	hasMore: boolean,
+	elapsedMs: number,
+};
+
+/**  Input payload for creating or updating a saved query. */
+export type SaveQueryInput = SaveQueryInput_Serialize | SaveQueryInput_Deserialize;
+
+/**  Input payload for creating or updating a saved query. */
+export type SaveQueryInput_Deserialize = {
+	id?: string | null,
+	name: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection?: string | null,
+};
+
+/**  Input payload for creating or updating a saved query. */
+export type SaveQueryInput_Serialize = {
+	id: string | null,
+	name: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection: string | null,
+};
+
+/**  User-saved query stored in local SQLite. */
+export type SavedQuery = SavedQuery_Serialize | SavedQuery_Deserialize;
+
+/**  User-saved query stored in local SQLite. */
+export type SavedQuery_Deserialize = {
+	id: string,
+	name: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection?: string | null,
+	createdAt: string,
+	updatedAt: string,
+};
+
+/**  User-saved query stored in local SQLite. */
+export type SavedQuery_Serialize = {
+	id: string,
+	name: string,
+	engine: DatabaseEngine,
+	queryText: string,
+	collection: string | null,
+	createdAt: string,
+	updatedAt: string,
+};
+
+/**  Entry displayed in the virtualized schema/collection explorer. */
+export type SchemaItem = {
+	schema: string,
+	name: string,
+	kind: SchemaItemKind,
+};
+
+/**  Kind of object returned by the schema explorer. */
+export type SchemaItemKind = "table" | "view" | "collection";
+
 /**  Runtime safety state for an active connection session (enforced in Rust). */
 export type SessionSafetyState = {
 	connectionId: string,
@@ -128,7 +314,7 @@ export type SessionSafetyState = {
 };
 
 /**  TLS/SSL mode for network database connections. */
-export type SslMode = "disable" | "prefer" | "require";
+export type SslMode = "disable" | "prefer" | "require" | "verifyFull";
 
 /**  Classification of a statement before execution. */
 export type StatementKind = "read" | "write" | "destructive";

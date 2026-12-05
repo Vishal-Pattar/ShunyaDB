@@ -9,4 +9,15 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+serde_json.workspace = true
 shunyadb-core.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true

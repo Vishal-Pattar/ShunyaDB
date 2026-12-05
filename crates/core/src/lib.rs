@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod query;
 pub mod safety;
 
 use async_trait::async_trait;

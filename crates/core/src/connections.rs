@@ -42,6 +42,7 @@ pub enum SslMode {
     #[default]
     Prefer,
     Require,
+    VerifyFull,
 }
 
 impl SslMode {
@@ -51,6 +52,7 @@ impl SslMode {
             Self::Disable => "disable",
             Self::Prefer => "prefer",
             Self::Require => "require",
+            Self::VerifyFull => "verifyFull",
         }
     }
 
@@ -59,6 +61,7 @@ impl SslMode {
             "disable" => Ok(Self::Disable),
             "prefer" => Ok(Self::Prefer),
             "require" => Ok(Self::Require),
+            "verifyFull" => Ok(Self::VerifyFull),
             _ => Err(AppError::InvalidInput(format!("unknown ssl mode: {raw}"))),
         }
     }

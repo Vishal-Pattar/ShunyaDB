@@ -9,4 +9,10 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
+mongodb.workspace = true
+serde_json.workspace = true
 shunyadb-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

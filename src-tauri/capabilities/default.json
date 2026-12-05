@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Least-privilege default capability for ShunyaDB main window",
+  "description": "Least-privilege default capability for ShunyaDB main window; dialog:allow-save is granted solely for user-selected CSV/JSON export paths.",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:allow-save"
   ]
 }

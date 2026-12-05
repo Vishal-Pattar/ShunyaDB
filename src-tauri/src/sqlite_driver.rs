@@ -1,0 +1,164 @@
+use std::{path::Path, time::Instant};
+
+use rusqlite::{Connection, params, types::ValueRef};
+use shunyadb_core::{
+    AppError,
+    query::{
+        CellUpdateRequest, CellValue, ColumnMeta, RowPage, SchemaItem, SchemaItemKind,
+        validate_sql_identifier,
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+/// Lists tables and views in a user-selected `SQLite` database file.
+pub fn list_schema_items(db_path: &Path) -> Result<Vec<SchemaItem>, AppError> {
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT name, type
+             FROM sqlite_master
+             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+             ORDER BY name COLLATE NOCASE ASC",
+        )
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite schema query failed: {e}")))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(0)?;
+            let obj_type: String = row.get(1)?;
+            let kind = if obj_type.eq_ignore_ascii_case("view") {
+                SchemaItemKind::View
+            } else {
+                SchemaItemKind::Table
+            };
+            Ok(SchemaItem {
+                schema: "main".to_owned(),
+                name,
+                kind,
+            })
+        })
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite schema read failed: {e}")))?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| AppError::ConnectionFailed(format!("SQLite row failed: {e}")))?);
+    }
+    Ok(out)
+}
+
+/// Executes a paginated, cancellable `SQLite` query on a blocking thread.
+pub fn execute_query(
+    db_path: &Path,
+    sql: &str,
+    page: u32,
+    page_size: u32,
+    cancel: &CancellationToken,
+) -> Result<RowPage, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::QueryCancelled);
+    }
+
+    let started = Instant::now();
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite prepare error: {e}")))?;
+
+    let col_count = stmt.column_count();
+    let columns: Vec<ColumnMeta> = (0..col_count)
+        .map(|i| ColumnMeta {
+            name: stmt.column_name(i).unwrap_or("col").to_owned(),
+            data_type: "sqlite".to_owned(),
+        })
+        .collect();
+
+    let skip_count = usize::try_from(page).unwrap_or(0) * usize::try_from(page_size).unwrap_or(100);
+    let take_limit = usize::try_from(page_size).unwrap_or(100);
+
+    let mut rows_iter = stmt
+        .query([])
+        .map_err(|e| AppError::InvalidInput(format!("SQLite query error: {e}")))?;
+
+    let mut rows = Vec::with_capacity(take_limit);
+    let mut has_more = false;
+    let mut index: usize = 0;
+
+    while let Some(row) = rows_iter
+        .next()
+        .map_err(|e| AppError::InvalidInput(format!("SQLite row error: {e}")))?
+    {
+        if cancel.is_cancelled() {
+            return Err(AppError::QueryCancelled);
+        }
+        if index < skip_count {
+            index += 1;
+            continue;
+        }
+        if rows.len() >= take_limit {
+            has_more = true;
+            break;
+        }
+
+        let mut cells = Vec::with_capacity(col_count);
+        for i in 0..col_count {
+            let cell = match row.get_ref(i) {
+                Ok(ValueRef::Null) => CellValue::Null,
+                Ok(ValueRef::Integer(v)) => {
+                    if let Ok(small) = i32::try_from(v) {
+                        CellValue::Int(small)
+                    } else {
+                        CellValue::Text(v.to_string())
+                    }
+                }
+                Ok(ValueRef::Real(v)) => CellValue::Float(v),
+                Ok(ValueRef::Text(bytes)) => {
+                    CellValue::Text(String::from_utf8_lossy(bytes).into_owned())
+                }
+                Ok(ValueRef::Blob(bytes)) => {
+                    CellValue::Text(format!("<blob {} bytes>", bytes.len()))
+                }
+                Err(_) => CellValue::Text("<err>".to_owned()),
+            };
+            cells.push(cell);
+        }
+        rows.push(cells);
+        index += 1;
+    }
+
+    let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+    Ok(RowPage {
+        columns,
+        rows,
+        page,
+        page_size,
+        has_more,
+        elapsed_ms,
+    })
+}
+
+/// Executes a safe parameterized single-cell update on a `SQLite` table.
+pub fn update_cell(db_path: &Path, req: &CellUpdateRequest) -> Result<(), AppError> {
+    let table = validate_sql_identifier(&req.table)?;
+    let column = validate_sql_identifier(&req.column)?;
+    let pk_col = validate_sql_identifier(&req.pk_column)?;
+
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+
+    let sql =
+        format!("UPDATE \"{table}\" SET \"{column}\" = ?1 WHERE CAST(\"{pk_col}\" AS TEXT) = ?2");
+    let affected = conn
+        .execute(&sql, params![req.new_value, req.pk_value])
+        .map_err(|e| AppError::InvalidInput(format!("SQLite update failed: {e}")))?;
+
+    if affected == 0 {
+        return Err(AppError::NotFound(
+            "no matching row found for primary key".to_owned(),
+        ));
+    }
+    Ok(())
+}

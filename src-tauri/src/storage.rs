@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use shunyadb_core::{
     AppError, DatabaseEngine,
     connections::{ConnectionInput, ConnectionProfile, EnvironmentTag, SslMode},
+    query::{QueryHistoryItem, SaveQueryInput, SavedQuery},
     safety::{AuditEntry, StatementKind, truncate_preview},
 };
 use uuid::Uuid;
@@ -13,6 +14,18 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
     db_path: PathBuf,
+}
+
+/// Input for recording a query execution in local `SQLite` history.
+#[derive(Debug)]
+pub struct NewQueryHistory<'a> {
+    pub connection_id: &'a str,
+    pub connection_name: &'a str,
+    pub engine: DatabaseEngine,
+    pub query_text: &'a str,
+    pub collection: Option<&'a str>,
+    pub status: &'a str,
+    pub elapsed_ms: u32,
 }
 
 impl SqliteStore {
@@ -77,6 +90,39 @@ impl SqliteStore {
                 ",
             )
             .map_err(|e| AppError::StorageError(format!("migration v1 failed: {e}")))?;
+        }
+
+        if version < 2 {
+            conn.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS query_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    connection_id TEXT NOT NULL,
+                    connection_name TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    query_text TEXT NOT NULL,
+                    collection_name TEXT,
+                    executed_at_utc TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    elapsed_ms INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_query_history_ts ON query_history(id DESC);
+
+                CREATE TABLE IF NOT EXISTS saved_queries (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    query_text TEXT NOT NULL,
+                    collection_name TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                PRAGMA user_version = 2;
+                ",
+            )
+            .map_err(|e| AppError::StorageError(format!("migration v2 failed: {e}")))?;
         }
         Ok(())
     }
@@ -291,6 +337,183 @@ impl SqliteStore {
             out.push(row.map_err(|e| AppError::StorageError(format!("read audit row: {e}")))?);
         }
         Ok(out)
+    }
+
+    pub fn record_query_history(&self, entry: &NewQueryHistory<'_>) -> Result<(), AppError> {
+        let conn = Self::open_conn(&self.db_path)?;
+        let ts = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO query_history (
+                connection_id, connection_name, engine, query_text,
+                collection_name, executed_at_utc, status, elapsed_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                entry.connection_id,
+                entry.connection_name,
+                entry.engine.as_str(),
+                entry.query_text,
+                entry.collection,
+                ts,
+                entry.status,
+                i64::from(entry.elapsed_ms),
+            ],
+        )
+        .map_err(|e| AppError::StorageError(format!("record_query_history: {e}")))?;
+        Ok(())
+    }
+
+    pub fn list_query_history(&self, limit: u32) -> Result<Vec<QueryHistoryItem>, AppError> {
+        let conn = Self::open_conn(&self.db_path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, connection_id, connection_name, engine, query_text,
+                        collection_name, executed_at_utc, status, elapsed_ms
+                 FROM query_history
+                 ORDER BY id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| AppError::StorageError(format!("prepare list_query_history: {e}")))?;
+
+        let rows = stmt
+            .query_map(params![i64::from(limit)], |row| {
+                let row_id: i64 = row.get(0)?;
+                let engine_raw: String = row.get(3)?;
+                let elapsed_i64: i64 = row.get(8)?;
+                let engine = DatabaseEngine::parse(&engine_raw).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(QueryHistoryItem {
+                    id: row_id.to_string(),
+                    connection_id: row.get(1)?,
+                    connection_name: row.get(2)?,
+                    engine,
+                    query_text: row.get(4)?,
+                    collection: row.get(5)?,
+                    executed_at_utc: row.get(6)?,
+                    status: row.get(7)?,
+                    elapsed_ms: u32::try_from(elapsed_i64).unwrap_or(0),
+                })
+            })
+            .map_err(|e| AppError::StorageError(format!("query list_query_history: {e}")))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::StorageError(format!("read history row: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_saved_query(&self, input: &SaveQueryInput) -> Result<SavedQuery, AppError> {
+        let trimmed_name = input.name.trim();
+        if trimmed_name.is_empty() {
+            return Err(AppError::InvalidInput(
+                "saved query name cannot be empty".to_owned(),
+            ));
+        }
+
+        let conn = Self::open_conn(&self.db_path)?;
+        let now = Utc::now().to_rfc3339();
+        let id = input
+            .id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let existing_created_at: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM saved_queries WHERE id = ?1",
+                params![&id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AppError::StorageError(format!("check saved_query: {e}")))?;
+        let created_at = existing_created_at.unwrap_or_else(|| now.clone());
+
+        conn.execute(
+            "INSERT INTO saved_queries (
+                id, name, engine, query_text, collection_name, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                engine = excluded.engine,
+                query_text = excluded.query_text,
+                collection_name = excluded.collection_name,
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                trimmed_name,
+                input.engine.as_str(),
+                input.query_text,
+                input.collection,
+                created_at,
+                now,
+            ],
+        )
+        .map_err(|e| AppError::StorageError(format!("upsert_saved_query: {e}")))?;
+
+        Ok(SavedQuery {
+            id,
+            name: trimmed_name.to_owned(),
+            engine: input.engine,
+            query_text: input.query_text.clone(),
+            collection: input.collection.clone(),
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn list_saved_queries(&self) -> Result<Vec<SavedQuery>, AppError> {
+        let conn = Self::open_conn(&self.db_path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, engine, query_text, collection_name, created_at, updated_at
+                 FROM saved_queries
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| AppError::StorageError(format!("prepare list_saved_queries: {e}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let engine_raw: String = row.get(2)?;
+                let engine = DatabaseEngine::parse(&engine_raw).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(SavedQuery {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    engine,
+                    query_text: row.get(3)?,
+                    collection: row.get(4)?,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| AppError::StorageError(format!("query list_saved_queries: {e}")))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::StorageError(format!("read saved query: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_saved_query(&self, id: &str) -> Result<(), AppError> {
+        let conn = Self::open_conn(&self.db_path)?;
+        let affected = conn
+            .execute("DELETE FROM saved_queries WHERE id = ?1", params![id])
+            .map_err(|e| AppError::StorageError(format!("delete_saved_query: {e}")))?;
+        if affected == 0 {
+            return Err(AppError::NotFound(format!("saved query {id} not found")));
+        }
+        Ok(())
     }
 }
 

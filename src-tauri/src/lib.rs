@@ -1,28 +1,42 @@
 mod safety;
 mod secrets;
+mod sqlite_driver;
 mod storage;
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use rusqlite::Connection;
 use shunyadb_core::{
     AppError, AppInfo, DatabaseEngine, ErrorPayload,
     connections::{ConnectionInput, ConnectionProfile, ConnectionTestResult, SecretStore},
-    safety::{AuditEntry, SessionSafetyState, StatementKind},
+    query::{
+        CellUpdateRequest, CellValue, ExportFormat, QueryHistoryItem, QueryRequest, QueryResult,
+        SaveQueryInput, SavedQuery, SchemaItem,
+    },
+    safety::{
+        AuditEntry, SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo,
+        classify_sql,
+    },
 };
 use tauri::{Manager, State};
 use tauri_specta::{Builder, collect_commands};
-use tokio::{net::TcpStream, task::spawn_blocking, time::Duration};
+use tokio::{net::TcpStream, sync::Mutex, task::spawn_blocking, time::Duration};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
-use crate::{safety::SafetyManager, secrets::KeyringSecretStore, storage::SqliteStore};
+use crate::{
+    safety::SafetyManager,
+    secrets::KeyringSecretStore,
+    storage::{NewQueryHistory, SqliteStore},
+};
 
 #[derive(Debug)]
 pub struct AppState {
     pub store: Arc<SqliteStore>,
     pub secrets: Arc<KeyringSecretStore>,
     pub safety: Arc<SafetyManager>,
+    pub active_queries: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 fn map_err(err: &AppError) -> ErrorPayload {
@@ -114,10 +128,13 @@ async fn test_connection(
     id: String,
 ) -> Result<ConnectionTestResult, ErrorPayload> {
     let store = Arc::clone(&state.store);
-    let profile = spawn_blocking(move || store.get_connection(&id))
-        .await
-        .map_err(|_| map_err(&AppError::Internal))?
-        .map_err(|e| map_err(&e))?;
+    let secrets = Arc::clone(&state.secrets);
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
 
     let started = Instant::now();
     match profile.engine {
@@ -147,6 +164,30 @@ async fn test_connection(
                 latency_ms,
                 message: "SQLite database opened and verified.".to_owned(),
             })
+        }
+        DatabaseEngine::MongoDb
+            if secret
+                .as_deref()
+                .is_some_and(|s| s.starts_with("mongodb+srv://")) =>
+        {
+            let cancel = CancellationToken::new();
+            let res = tokio::time::timeout(
+                Duration::from_secs(8),
+                shunyadb_driver_mongo::list_collections(&profile, secret.as_deref(), cancel),
+            )
+            .await;
+            let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+            match res {
+                Ok(Ok(_)) => Ok(ConnectionTestResult {
+                    ok: true,
+                    latency_ms,
+                    message: "MongoDB SRV cluster reachable.".to_owned(),
+                }),
+                Ok(Err(e)) => Err(map_err(&e)),
+                Err(_) => Err(map_err(&AppError::ConnectionFailed(
+                    "MongoDB SRV connection timed out".to_owned(),
+                ))),
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
             let addr = format!("{}:{}", profile.host.trim(), profile.port);
@@ -295,6 +336,473 @@ async fn list_audit_log(
         .map_err(|e| map_err(&e))
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn list_schema_items(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<SchemaItem>, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = connection_id.clone();
+
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        let profile = store.get_connection(&id)?;
+        let secret = secrets.get_secret(&id)?;
+        Ok((profile, secret))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                spawn_blocking(move || sqlite_driver::list_schema_items(&db_path))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::list_schema_items(&profile, secret.as_deref(), cancel)
+                    .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::list_collections(&profile, secret.as_deref(), cancel).await
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(items)) => Ok(items),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+async fn dispatch_query(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    request: &QueryRequest,
+    page_size: u32,
+    cancel: CancellationToken,
+) -> Result<QueryResult, AppError> {
+    match profile.engine {
+        DatabaseEngine::Sqlite => {
+            let db_path = PathBuf::from(profile.database.trim());
+            let sql = request.query.clone();
+            let page = request.page;
+            spawn_blocking(move || {
+                sqlite_driver::execute_query(&db_path, &sql, page, page_size, &cancel)
+            })
+            .await
+            .map_err(|_| AppError::Internal)?
+            .map(QueryResult::Relational)
+        }
+        DatabaseEngine::Postgres => shunyadb_driver_postgres::execute_query(
+            profile,
+            secret,
+            &request.query,
+            request.page,
+            page_size,
+            cancel,
+        )
+        .await
+        .map(QueryResult::Relational),
+        DatabaseEngine::MongoDb => {
+            let collection = request
+                .collection
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    AppError::InvalidInput("MongoDB collection name is required".to_owned())
+                })?;
+            shunyadb_driver_mongo::execute_operation(
+                profile, secret, collection, request, page_size, cancel,
+            )
+            .await
+            .map(QueryResult::Documents)
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn execute_query(
+    state: State<'_, AppState>,
+    request: QueryRequest,
+) -> Result<QueryResult, ErrorPayload> {
+    let active = state.safety.get_active().await.ok_or_else(|| {
+        map_err(&AppError::NotFound(
+            "no active connection session".to_owned(),
+        ))
+    })?;
+
+    if active.connection_id != request.connection_id {
+        return Err(map_err(&AppError::InvalidInput(
+            "connection_id does not match active session".to_owned(),
+        )));
+    }
+
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = request.connection_id.clone();
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let stmt_kind = match profile.engine {
+        DatabaseEngine::Sqlite | DatabaseEngine::Postgres => classify_sql(&request.query),
+        DatabaseEngine::MongoDb => {
+            classify_mongo(request.mongo_operation.as_deref().unwrap_or("find"))
+        }
+    };
+
+    if let Err(err) = check_execution_allowed(&active, stmt_kind, request.destructive_confirmed) {
+        let audit_store = Arc::clone(&state.store);
+        let q = request.query.clone();
+        let (pid, pname, penv) = (
+            profile.id.clone(),
+            profile.name.clone(),
+            profile.environment,
+        );
+        let _ = spawn_blocking(move || {
+            audit_store.record_audit(&pid, &pname, penv, stmt_kind, &q, "blocked")
+        })
+        .await;
+        return Err(map_err(&err));
+    }
+
+    let cancel = CancellationToken::new();
+    state
+        .active_queries
+        .lock()
+        .await
+        .insert(request.query_id.clone(), cancel.clone());
+
+    let timeout_ms = u64::from(request.timeout_ms.clamp(500, 120_000));
+    let page_size = request.page_size.clamp(1, 500);
+    let exec_res = tokio::time::timeout(
+        Duration::from_millis(timeout_ms),
+        dispatch_query(
+            &profile,
+            secret.as_deref(),
+            &request,
+            page_size,
+            cancel.clone(),
+        ),
+    )
+    .await;
+
+    state.active_queries.lock().await.remove(&request.query_id);
+
+    let final_res = if let Ok(res) = exec_res {
+        res
+    } else {
+        cancel.cancel();
+        Err(AppError::QueryTimeout)
+    };
+
+    let status_label = match &final_res {
+        Ok(_) => "ok",
+        Err(AppError::QueryCancelled) => "cancelled",
+        Err(AppError::QueryTimeout) => "timeout",
+        Err(_) => "error",
+    };
+
+    let elapsed_ms = match &final_res {
+        Ok(QueryResult::Relational(page)) => page.elapsed_ms,
+        Ok(QueryResult::Documents(page)) => page.elapsed_ms,
+        Err(_) => 0,
+    };
+
+    record_execution_logs(
+        &state.store,
+        &profile,
+        &request,
+        stmt_kind,
+        status_label,
+        elapsed_ms,
+    )
+    .await;
+
+    final_res.map_err(|e| map_err(&e))
+}
+
+async fn record_execution_logs(
+    store: &Arc<SqliteStore>,
+    profile: &ConnectionProfile,
+    request: &QueryRequest,
+    stmt_kind: StatementKind,
+    status_label: &'static str,
+    elapsed_ms: u32,
+) {
+    let audit_store = Arc::clone(store);
+    let q = request.query.clone();
+    let coll = request.collection.clone();
+    let (pid, pname, penv, pengine) = (
+        profile.id.clone(),
+        profile.name.clone(),
+        profile.environment,
+        profile.engine,
+    );
+    let _ = spawn_blocking(move || {
+        let _ = audit_store.record_audit(&pid, &pname, penv, stmt_kind, &q, status_label);
+        audit_store.record_query_history(&NewQueryHistory {
+            connection_id: &pid,
+            connection_name: &pname,
+            engine: pengine,
+            query_text: &q,
+            collection: coll.as_deref(),
+            status: status_label,
+            elapsed_ms,
+        })
+    })
+    .await;
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn cancel_query(state: State<'_, AppState>, query_id: String) -> Result<bool, ErrorPayload> {
+    let map = state.active_queries.lock().await;
+    if let Some(token) = map.get(&query_id) {
+        token.cancel();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn update_cell(
+    state: State<'_, AppState>,
+    request: CellUpdateRequest,
+) -> Result<(), ErrorPayload> {
+    let active = state.safety.get_active().await.ok_or_else(|| {
+        map_err(&AppError::NotFound(
+            "no active connection session".to_owned(),
+        ))
+    })?;
+
+    if active.connection_id != request.connection_id {
+        return Err(map_err(&AppError::InvalidInput(
+            "connection_id does not match active session".to_owned(),
+        )));
+    }
+
+    check_execution_allowed(&active, StatementKind::Write, false).map_err(|e| map_err(&e))?;
+
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = request.connection_id.clone();
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let res = match profile.engine {
+        DatabaseEngine::Sqlite => {
+            let db_path = PathBuf::from(profile.database.trim());
+            let req_clone = request.clone();
+            spawn_blocking(move || sqlite_driver::update_cell(&db_path, &req_clone))
+                .await
+                .unwrap_or(Err(AppError::Internal))
+        }
+        DatabaseEngine::Postgres => {
+            shunyadb_driver_postgres::update_cell(&profile, secret.as_deref(), &request).await
+        }
+        DatabaseEngine::MongoDb => Err(AppError::InvalidInput(
+            "use MongoDB updateOne for document edits".to_owned(),
+        )),
+    };
+
+    let status = if res.is_ok() { "ok" } else { "error" };
+    let audit_store = Arc::clone(&state.store);
+    let preview = format!(
+        "UPDATE {}.{} SET {} WHERE {} = <pk>",
+        request.schema, request.table, request.column, request.pk_column
+    );
+    let _ = spawn_blocking(move || {
+        audit_store.record_audit(
+            &profile.id,
+            &profile.name,
+            profile.environment,
+            StatementKind::Write,
+            &preview,
+            status,
+        )
+    })
+    .await;
+
+    res.map_err(|e| map_err(&e))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn list_query_history(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<QueryHistoryItem>, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let max_rows = limit.unwrap_or(50).min(200);
+    spawn_blocking(move || store.list_query_history(max_rows))
+        .await
+        .map_err(|_| map_err(&AppError::Internal))?
+        .map_err(|e| map_err(&e))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn list_saved_queries(state: State<'_, AppState>) -> Result<Vec<SavedQuery>, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    spawn_blocking(move || store.list_saved_queries())
+        .await
+        .map_err(|_| map_err(&AppError::Internal))?
+        .map_err(|e| map_err(&e))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_query_item(
+    state: State<'_, AppState>,
+    input: SaveQueryInput,
+) -> Result<SavedQuery, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    spawn_blocking(move || store.upsert_saved_query(&input))
+        .await
+        .map_err(|_| map_err(&AppError::Internal))?
+        .map_err(|e| map_err(&e))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn delete_saved_query(state: State<'_, AppState>, id: String) -> Result<(), ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    spawn_blocking(move || store.delete_saved_query(&id))
+        .await
+        .map_err(|_| map_err(&AppError::Internal))?
+        .map_err(|e| map_err(&e))
+}
+
+fn cell_to_string(cell: &CellValue) -> String {
+    match cell {
+        CellValue::Null => String::new(),
+        CellValue::Bool(v) => v.to_string(),
+        CellValue::Int(v) => v.to_string(),
+        CellValue::Float(v) => v.to_string(),
+        CellValue::Text(v) | CellValue::Json(v) => v.clone(),
+    }
+}
+
+fn escape_csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_owned()
+    }
+}
+
+fn format_export_payload(format: ExportFormat, result: &QueryResult) -> Result<String, AppError> {
+    match (format, result) {
+        (ExportFormat::Json, QueryResult::Relational(page)) => {
+            let objects: Vec<serde_json::Map<String, serde_json::Value>> = page
+                .rows
+                .iter()
+                .map(|row| {
+                    page.columns
+                        .iter()
+                        .zip(row.iter())
+                        .map(|(col, cell)| {
+                            let val = match cell {
+                                CellValue::Null => serde_json::Value::Null,
+                                CellValue::Bool(b) => serde_json::Value::Bool(*b),
+                                CellValue::Int(i) => serde_json::Value::Number((*i).into()),
+                                CellValue::Float(f) => serde_json::Number::from_f64(*f)
+                                    .map_or(serde_json::Value::Null, serde_json::Value::Number),
+                                CellValue::Text(s) => serde_json::Value::String(s.clone()),
+                                CellValue::Json(j) => serde_json::from_str(j)
+                                    .unwrap_or_else(|_| serde_json::Value::String(j.clone())),
+                            };
+                            (col.name.clone(), val)
+                        })
+                        .collect()
+                })
+                .collect();
+            serde_json::to_string_pretty(&objects)
+                .map_err(|e| AppError::StorageError(format!("JSON export failed: {e}")))
+        }
+        (ExportFormat::Json, QueryResult::Documents(page)) => {
+            let values: Vec<serde_json::Value> = page
+                .documents
+                .iter()
+                .map(|d| {
+                    serde_json::from_str(d).unwrap_or_else(|_| serde_json::Value::String(d.clone()))
+                })
+                .collect();
+            serde_json::to_string_pretty(&values)
+                .map_err(|e| AppError::StorageError(format!("JSON export failed: {e}")))
+        }
+        (ExportFormat::Csv, QueryResult::Relational(page)) => {
+            let mut lines = Vec::with_capacity(page.rows.len() + 1);
+            lines.push(
+                page.columns
+                    .iter()
+                    .map(|c| escape_csv_field(&c.name))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            for row in &page.rows {
+                lines.push(
+                    row.iter()
+                        .map(|c| escape_csv_field(&cell_to_string(c)))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
+            }
+            Ok(lines.join("\n"))
+        }
+        (ExportFormat::Csv, QueryResult::Documents(page)) => {
+            let mut lines = Vec::with_capacity(page.documents.len() + 1);
+            lines.push("document".to_owned());
+            for doc in &page.documents {
+                lines.push(escape_csv_field(doc));
+            }
+            Ok(lines.join("\n"))
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn export_query_result(
+    path: String,
+    format: ExportFormat,
+    result: QueryResult,
+) -> Result<(), ErrorPayload> {
+    let trimmed = path.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err(map_err(&AppError::InvalidInput(
+            "export file path is required".to_owned(),
+        )));
+    }
+    spawn_blocking(move || -> Result<(), AppError> {
+        let content = format_export_payload(format, &result)?;
+        std::fs::write(&trimmed, content)
+            .map_err(|e| AppError::StorageError(format!("failed to write export file: {e}")))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))
+}
+
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
@@ -313,12 +821,22 @@ fn build_specta() -> Builder<tauri::Wry> {
         unlock_prod_writes,
         lock_prod_writes,
         list_audit_log,
+        list_schema_items,
+        execute_query,
+        cancel_query,
+        update_cell,
+        list_query_history,
+        list_saved_queries,
+        save_query_item,
+        delete_saved_query,
+        export_query_result,
     ])
 }
 
 /// Starts the Tauri application runtime.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let builder = build_specta();
 
     #[cfg(debug_assertions)]
@@ -328,6 +846,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
@@ -338,6 +857,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 store,
                 secrets: Arc::new(KeyringSecretStore),
                 safety: Arc::new(SafetyManager::default()),
+                active_queries: Arc::new(Mutex::new(HashMap::new())),
             });
             tracing::info!("ShunyaDB initialized");
             Ok(())
