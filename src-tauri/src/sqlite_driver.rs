@@ -5,7 +5,7 @@ use shunyadb_core::{
     AppError,
     query::{
         CellUpdateRequest, CellValue, ColumnMeta, RowPage, SchemaItem, SchemaItemKind,
-        validate_sql_identifier,
+        TableColumnInfo, validate_sql_identifier,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,44 @@ pub fn list_schema_items(db_path: &Path) -> Result<Vec<SchemaItem>, AppError> {
     let mut out = Vec::new();
     for item in rows {
         out.push(item.map_err(|e| AppError::ConnectionFailed(format!("SQLite row failed: {e}")))?);
+    }
+    Ok(out)
+}
+
+/// Returns column structure metadata for a `SQLite` table or view.
+pub fn describe_table(db_path: &Path, table: &str) -> Result<Vec<TableColumnInfo>, AppError> {
+    validate_sql_identifier(table)?;
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    let pragma = format!("PRAGMA table_info(\"{table}\")");
+    let mut stmt = conn
+        .prepare(&pragma)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite table_info failed: {e}")))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(1)?;
+            let data_type: String = row.get(2)?;
+            let notnull: i64 = row.get(3)?;
+            let default_value: Option<String> = row.get(4)?;
+            let pk: i64 = row.get(5)?;
+            Ok(TableColumnInfo {
+                name,
+                data_type: if data_type.is_empty() {
+                    "ANY".to_owned()
+                } else {
+                    data_type
+                },
+                nullable: notnull == 0,
+                default_value,
+                is_primary_key: pk > 0,
+            })
+        })
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite table_info read failed: {e}")))?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| AppError::ConnectionFailed(format!("SQLite row failed: {e}")))?);
     }
     Ok(out)
 }

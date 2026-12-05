@@ -27,6 +27,17 @@ pub struct ColumnMeta {
     pub data_type: String,
 }
 
+/// Column or inferred field metadata for table/collection structure inspection.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TableColumnInfo {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub is_primary_key: bool,
+}
+
 /// Lossless relational cell value (large integers/timestamps/UUIDs use `Text`).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]

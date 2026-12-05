@@ -12,7 +12,7 @@ use shunyadb_core::{
     connections::{ConnectionProfile, SslMode},
     query::{
         CellUpdateRequest, CellValue, ColumnMeta, RowPage, SchemaItem, SchemaItemKind,
-        validate_sql_identifier,
+        TableColumnInfo, validate_sql_identifier,
     },
 };
 use tokio_postgres::{Client, NoTls, Row, types::Type};
@@ -189,6 +189,59 @@ pub async fn list_schema_items(
         .collect();
 
     Ok(items)
+}
+
+/// Returns column structure metadata for a `PostgreSQL` table or view.
+pub async fn describe_table(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    schema: &str,
+    table: &str,
+    cancel: CancellationToken,
+) -> Result<Vec<TableColumnInfo>, AppError> {
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+
+    let sql = "SELECT
+                   c.column_name,
+                   c.data_type,
+                   c.is_nullable = 'YES' AS nullable,
+                   c.column_default,
+                   EXISTS (
+                       SELECT 1
+                       FROM information_schema.table_constraints tc
+                       JOIN information_schema.key_column_usage kcu
+                         ON tc.constraint_name = kcu.constraint_name
+                        AND tc.table_schema = kcu.table_schema
+                       WHERE tc.constraint_type = 'PRIMARY KEY'
+                         AND tc.table_schema = c.table_schema
+                         AND tc.table_name = c.table_name
+                         AND kcu.column_name = c.column_name
+                   ) AS is_primary_key
+               FROM information_schema.columns c
+               WHERE c.table_schema = $1 AND c.table_name = $2
+               ORDER BY c.ordinal_position";
+
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 2] = [&schema, &table];
+    let rows = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.query(sql, &params) => {
+            res.map_err(|e| AppError::ConnectionFailed(format!("table structure query failed: {e}")))?
+        }
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|row| TableColumnInfo {
+            name: row.get(0),
+            data_type: row.get(1),
+            nullable: row.get(2),
+            default_value: row.get(3),
+            is_primary_key: row.get(4),
+        })
+        .collect())
 }
 
 /// Executes a paginated, cancellable `PostgreSQL` query.

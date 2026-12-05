@@ -147,7 +147,6 @@ pub fn classify_mongo(operation: &str) -> StatementKind {
         | "distinct"
         | "listcollections"
         | "ping" => StatementKind::Read,
-        "replaceone" => StatementKind::Write,
         "drop" | "dropcollection" | "dropdatabase" | "deleteone" | "deletemany" => {
             StatementKind::Destructive
         }

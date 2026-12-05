@@ -1,7 +1,6 @@
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { readTextFile } from "@tauri-apps/plugin-fs";
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -10,9 +9,9 @@ import {
   Play,
   Save,
   Square,
-  X,
+  Trash2,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   commands,
   type DatabaseEngine,
@@ -20,26 +19,19 @@ import {
   type ExportFormat,
   type QueryHistoryItem,
   type QueryResult,
+  type SavedQuery,
   type SessionSafetyState,
 } from "@/bindings";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -59,6 +51,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataGrid } from "./DataGrid";
 import { JsonInspector } from "./JsonInspector";
 
@@ -78,12 +71,21 @@ interface QueryWorkbenchProps {
   errorMessage: string | null;
   history: QueryHistoryItem[];
   historyLoading: boolean;
+  savedQueries: SavedQuery[];
+  savedQueriesLoading: boolean;
+  savedQueryId: string | null;
+  tabTitle: string;
+  defaultTimeoutMs: number;
   onQueryTextChange: (val: string) => void;
   onCollectionNameChange: (val: string) => void;
   onMongoOperationChange: (val: string) => void;
   onRun: (page: number, timeoutMs: number) => void;
   onMongoDocumentAction: (operation: string, queryText: string) => void;
   onCancel: () => void;
+  onNewQuery: () => void;
+  onSaveQuery: (name: string) => Promise<void>;
+  onDeleteSavedQuery: (id: string) => Promise<void>;
+  onLoadSavedQuery: (item: SavedQuery) => void;
   onInlineSave: (
     column: string,
     newValue: string | null,
@@ -92,33 +94,8 @@ interface QueryWorkbenchProps {
   ) => Promise<void>;
 }
 
-interface QueryFile {
-  id: string;
-  name: string;
-  path: string | null;
-  engine: DatabaseEngine;
-  content: string;
-  savedContent: string;
-}
-
 function fileExtension(engine: DatabaseEngine) {
   return engine === "mongoDb" ? "json" : "sql";
-}
-
-function newQueryFile(
-  engine: DatabaseEngine,
-  index: number,
-  content = engine === "mongoDb" ? "{}" : "",
-): QueryFile {
-  const extension = fileExtension(engine);
-  return {
-    id: crypto.randomUUID(),
-    name: `Query ${index}.${extension}`,
-    path: null,
-    engine,
-    content,
-    savedContent: "",
-  };
 }
 
 function DocumentList({
@@ -178,96 +155,67 @@ export function QueryWorkbench({
   errorMessage,
   history,
   historyLoading,
+  savedQueries,
+  savedQueriesLoading,
+  savedQueryId,
+  tabTitle,
+  defaultTimeoutMs,
   onQueryTextChange,
   onCollectionNameChange,
   onMongoOperationChange,
   onRun,
   onMongoDocumentAction,
   onCancel,
+  onNewQuery,
+  onSaveQuery,
+  onDeleteSavedQuery,
+  onLoadSavedQuery,
   onInlineSave,
 }: QueryWorkbenchProps) {
-  const [timeoutMs, setTimeoutMs] = useState(15_000);
-  const [bottomTab, setBottomTab] = useState<"results" | "history">("results");
+  const [timeoutMs, setTimeoutMs] = useState(defaultTimeoutMs);
+  const [bottomTab, setBottomTab] = useState<"results" | "history" | "saved">("results");
   const [inspectedJson, setInspectedJson] = useState<{ title: string; raw: string } | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const fileSequence = useRef(2);
-  const [queryFiles, setQueryFiles] = useState(() => {
-    const initial = newQueryFile(engine, 1, queryText);
-    return { files: [initial], activeId: initial.id };
-  });
-  const [pendingCloseId, setPendingCloseId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isFileActionPending, setIsFileActionPending] = useState(false);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [isSavingQuery, setIsSavingQuery] = useState(false);
 
   const isMongo = engine === "mongoDb";
-  const activeFile = queryFiles.files.find((file) => file.id === queryFiles.activeId);
-  const canRunActiveFile = activeFile?.engine === engine;
   const hasMore = result ? result.data.hasMore : false;
   const elapsedMs = result ? result.data.elapsedMs : null;
 
   useEffect(() => {
-    if (!activeFile || activeFile.content === queryText) return;
-    setQueryFiles((current) => ({
-      ...current,
-      files: current.files.map((file) =>
-        file.id === current.activeId ? { ...file, content: queryText } : file,
-      ),
-    }));
-  }, [queryText, activeFile]);
+    setTimeoutMs(defaultTimeoutMs);
+  }, [defaultTimeoutMs]);
 
   useEffect(() => {
     if (result) setBottomTab("results");
   }, [result]);
 
-  const activateFile = (file: QueryFile) => {
-    setQueryFiles((current) => ({ ...current, activeId: file.id }));
-    onQueryTextChange(file.content);
+  const openSaveDialog = () => {
+    const existing = savedQueryId ? savedQueries.find((q) => q.id === savedQueryId) : null;
+    setSaveName(existing?.name ?? tabTitle);
+    setSaveDialogOpen(true);
   };
 
-  const createFile = () => {
-    const file = newQueryFile(engine, fileSequence.current++);
-    setQueryFiles((current) => ({ files: [...current.files, file], activeId: file.id }));
-    onQueryTextChange(file.content);
+  const handleConfirmSave = async () => {
+    const trimmed = saveName.trim();
+    if (!trimmed) return;
+    setIsSavingQuery(true);
     setFileError(null);
-  };
-
-  const saveFile = async (saveAs = false) => {
-    if (!activeFile) return;
-    setFileError(null);
-    setIsFileActionPending(true);
     try {
-      let path = saveAs ? null : activeFile.path;
-      if (!path) {
-        path =
-          (await saveFileDialog({
-            defaultPath: activeFile.name,
-            filters: [
-              {
-                name: isMongo ? "MongoDB query" : "SQL query",
-                extensions: [fileExtension(activeFile.engine)],
-              },
-            ],
-          })) ?? null;
-      }
-      if (!path) return;
-      const extension = `.${fileExtension(activeFile.engine)}`;
-      if (!path.toLowerCase().endsWith(extension)) path += extension;
-      await writeTextFile(path, activeFile.content);
-      const name = path.split(/[\\/]/).pop() ?? activeFile.name;
-      setQueryFiles((current) => ({
-        ...current,
-        files: current.files.map((file) =>
-          file.id === activeFile.id ? { ...file, path, name, savedContent: file.content } : file,
-        ),
-      }));
+      await onSaveQuery(trimmed);
+      setSaveDialogOpen(false);
     } catch {
-      setFileError("Could not save this query file.");
+      setFileError("Could not save query.");
     } finally {
-      setIsFileActionPending(false);
+      setIsSavingQuery(false);
     }
   };
 
-  const openFile = async () => {
+  const importQueryFile = async () => {
     setFileError(null);
     setIsFileActionPending(true);
     try {
@@ -278,65 +226,13 @@ export function QueryWorkbench({
         filters: [{ name: isMongo ? "MongoDB query" : "SQL query", extensions: [extension] }],
       });
       if (typeof path !== "string") return;
-      const existing = queryFiles.files.find((file) => file.path === path);
-      if (existing) {
-        activateFile(existing);
-        return;
-      }
       const content = await readTextFile(path);
-      const file: QueryFile = {
-        id: crypto.randomUUID(),
-        name: path.split(/[\\/]/).pop() ?? `Query.${extension}`,
-        path,
-        engine,
-        content,
-        savedContent: content,
-      };
-      setQueryFiles((current) => ({ files: [...current.files, file], activeId: file.id }));
       onQueryTextChange(content);
     } catch {
-      setFileError("Could not open this query file.");
+      setFileError("Could not import this query file.");
     } finally {
       setIsFileActionPending(false);
     }
-  };
-
-  const closeFile = (file: QueryFile) => {
-    if (file.content !== file.savedContent) {
-      setPendingCloseId(file.id);
-      return;
-    }
-    closeFileNow(file.id);
-  };
-
-  const closeFileNow = (id: string) => {
-    const remaining = queryFiles.files.filter((file) => file.id !== id);
-    if (remaining.length === 0) {
-      const replacement = newQueryFile(engine, fileSequence.current++);
-      setQueryFiles({ files: [replacement], activeId: replacement.id });
-      onQueryTextChange(replacement.content);
-    } else {
-      const nextActive =
-        remaining.find((file) => file.id === queryFiles.activeId) ??
-        remaining[Math.max(0, queryFiles.files.findIndex((file) => file.id === id) - 1)] ??
-        remaining[0];
-      if (!nextActive) return;
-      setQueryFiles({ files: remaining, activeId: nextActive.id });
-      if (queryFiles.activeId === id) onQueryTextChange(nextActive.content);
-    }
-    setPendingCloseId(null);
-  };
-
-  const handleEditorChange = (content: string) => {
-    if (activeFile) {
-      setQueryFiles((current) => ({
-        ...current,
-        files: current.files.map((file) =>
-          file.id === activeFile.id ? { ...file, content } : file,
-        ),
-      }));
-    }
-    onQueryTextChange(content);
   };
 
   const handleExport = async (format: ExportFormat) => {
@@ -356,21 +252,67 @@ export function QueryWorkbench({
       <ResizablePanelGroup orientation="vertical" className="flex-1 min-h-0">
         {/* Top Pane: Editor */}
         <ResizablePanel defaultSize="36%" minSize="18%" className="flex flex-col min-h-0">
-          <div className="min-h-12 shrink-0 border-b border-border bg-card px-4 py-2 flex items-center justify-between gap-3">
+          <div className="h-10 shrink-0 border-b border-border bg-card/50 px-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Badge variant="outline" className="font-mono text-xs shrink-0">
-                {activeFile?.engine ?? engine}
+                {engine}
               </Badge>
-              {selectedTable && (
-                <span className="text-sm font-mono text-muted-foreground truncate">
-                  {selectedTable.schema}.{selectedTable.name}
-                </span>
-              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    aria-label="New query"
+                    onClick={onNewQuery}
+                  >
+                    <FilePlus2 className="size-3.5" />
+                    New
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>New query</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    aria-label="Import query"
+                    disabled={isFileActionPending}
+                    onClick={() => void importQueryFile()}
+                  >
+                    <FolderOpen className="size-3.5" />
+                    Import
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Import query file</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    aria-label="Save query"
+                    disabled={isSavingQuery}
+                    onClick={openSaveDialog}
+                  >
+                    <Save className="size-3.5" />
+                    Save
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Save query (Ctrl+S)</TooltipContent>
+              </Tooltip>
+
               <Select value={String(timeoutMs)} onValueChange={(v) => setTimeoutMs(Number(v))}>
-                <SelectTrigger aria-label="Query timeout" className="h-9 w-[130px] text-sm">
+                <SelectTrigger aria-label="Query timeout" className="h-7 w-[115px] text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -381,115 +323,26 @@ export function QueryWorkbench({
               </Select>
 
               {isRunning ? (
-                <Button size="sm" variant="outline" className="h-9 text-sm" onClick={onCancel}>
-                  <Square data-icon="inline-start" className="text-destructive" />
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
+                  <Square data-icon="inline-start" className="size-3 text-destructive" />
                   Cancel
                 </Button>
               ) : (
                 <Button
                   size="sm"
-                  className="h-9 text-sm"
-                  disabled={!canRunActiveFile}
+                  className="h-7 text-xs"
                   onClick={() => {
                     setBottomTab("results");
                     onRun(0, timeoutMs);
                   }}
                 >
-                  <Play data-icon="inline-start" />
+                  <Play data-icon="inline-start" className="size-3" />
                   Run
-                  <kbd className="hidden sm:inline ml-1 text-xs opacity-75 font-mono">Ctrl+↵</kbd>
+                  <kbd className="hidden sm:inline ml-1 text-[10px] opacity-75 font-mono">
+                    Ctrl+↵
+                  </kbd>
                 </Button>
               )}
-            </div>
-          </div>
-
-          <div className="flex min-h-10 shrink-0 items-center border-b border-border bg-muted/30">
-            <div
-              role="tablist"
-              aria-label="Open query files"
-              className="flex min-w-0 flex-1 overflow-x-auto"
-            >
-              {queryFiles.files.map((file) => (
-                <div
-                  key={file.id}
-                  role="presentation"
-                  className={`flex h-10 shrink-0 items-center border-r border-border ${
-                    file.id === queryFiles.activeId ? "bg-background" : "bg-muted/30"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={file.id === queryFiles.activeId}
-                    className="h-full max-w-48 truncate px-3 text-sm text-left hover:bg-accent/50"
-                    onClick={() => activateFile(file)}
-                  >
-                    {file.name}
-                    {file.content !== file.savedContent && <span className="ml-1">•</span>}
-                  </button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="mr-1 size-7"
-                    aria-label={`Close ${file.name}`}
-                    onClick={() => closeFile(file)}
-                  >
-                    <X />
-                  </Button>
-                </div>
-              ))}
-            </div>
-            <div className="flex shrink-0 items-center gap-1 px-2">
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="New query file"
-                title="New query file"
-                disabled={isFileActionPending}
-                onClick={createFile}
-              >
-                <FilePlus2 />
-              </Button>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Open query file"
-                title="Open query file"
-                disabled={isFileActionPending}
-                onClick={() => void openFile()}
-              >
-                <FolderOpen />
-              </Button>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Save query file"
-                title="Save query file (Ctrl+S)"
-                disabled={isFileActionPending}
-                onClick={() => void saveFile()}
-              >
-                <Save />
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label="More query file actions"
-                    disabled={isFileActionPending}
-                  >
-                    <ChevronDown />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => void saveFile(true)}>Save As…</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
           </div>
           {fileError && (
@@ -498,14 +351,6 @@ export function QueryWorkbench({
               className="border-b border-destructive/30 px-4 py-2 text-sm text-destructive"
             >
               {fileError}
-            </p>
-          )}
-          {!canRunActiveFile && (
-            <p
-              role="status"
-              className="border-b border-border px-4 py-2 text-sm text-muted-foreground"
-            >
-              Connect to a {activeFile?.engine} database to run this file.
             </p>
           )}
 
@@ -554,12 +399,12 @@ export function QueryWorkbench({
             >
               <LazyCodeMirrorEditor
                 value={queryText}
-                engine={activeFile?.engine ?? engine}
+                engine={engine}
                 dark={dark}
-                onChange={handleEditorChange}
-                onSaveShortcut={() => void saveFile()}
+                onChange={onQueryTextChange}
+                onSaveShortcut={openSaveDialog}
                 onExecuteShortcut={() => {
-                  if (!isRunning && canRunActiveFile) {
+                  if (!isRunning) {
                     setBottomTab("results");
                     onRun(0, timeoutMs);
                   }
@@ -575,20 +420,22 @@ export function QueryWorkbench({
         <ResizablePanel defaultSize="64%" minSize="25%" className="flex flex-col min-h-0">
           <Tabs
             value={bottomTab}
-            onValueChange={(v) => setBottomTab(v as "results" | "history")}
+            onValueChange={(v) => setBottomTab(v as "results" | "history" | "saved")}
             className="flex-1 min-h-0 flex flex-col"
           >
             <div className="min-h-11 shrink-0 bg-card px-4 flex items-center justify-between gap-3">
               <TabsList variant="line" className="h-10 gap-1 border-b-0">
                 <TabsTrigger value="results">Results</TabsTrigger>
                 <TabsTrigger value="history">History ({history.length})</TabsTrigger>
+                <TabsTrigger value="saved">Saved ({savedQueries.length})</TabsTrigger>
               </TabsList>
 
               {bottomTab === "results" && result && (
-                <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  <span className="font-mono hidden sm:inline mr-1">
-                    Page {page + 1} {elapsedMs !== null ? `• ${elapsedMs}ms` : ""}
-                  </span>
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <span className="font-mono hidden sm:inline">Page {page + 1}</span>
+                  {elapsedMs !== null && (
+                    <span className="font-mono hidden sm:inline mr-1">{elapsedMs}ms</span>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -731,33 +578,95 @@ export function QueryWorkbench({
                 )}
               </ScrollArea>
             </TabsContent>
+            <TabsContent value="saved" className="flex-1 min-h-0 m-0">
+              <ScrollArea className="h-full p-3">
+                {savedQueriesLoading ? (
+                  <p className="text-sm text-muted-foreground">Loading saved queries…</p>
+                ) : savedQueries.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No saved queries yet. Click Save in the editor toolbar to store one.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {savedQueries.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 rounded-md border border-border bg-card p-3 text-sm hover:bg-muted/70 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onLoadSavedQuery(item)}
+                          className="min-w-0 flex-1 text-left space-y-1.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium truncate">{item.name}</span>
+                            <Badge variant="outline" className="font-mono text-xs shrink-0">
+                              {item.engine}
+                            </Badge>
+                          </div>
+                          <pre className="font-mono text-xs text-muted-foreground truncate">
+                            {item.queryText}
+                          </pre>
+                        </button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={`Delete ${item.name}`}
+                              className="shrink-0 text-muted-foreground hover:text-destructive"
+                              onClick={() => void onDeleteSavedQuery(item.id)}
+                            >
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Delete {item.name}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </ScrollArea>
+            </TabsContent>
           </Tabs>
         </ResizablePanel>
       </ResizablePanelGroup>
 
-      <AlertDialog
-        open={Boolean(pendingCloseId)}
-        onOpenChange={(open) => !open && setPendingCloseId(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard unsaved query?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {queryFiles.files.find((file) => file.id === pendingCloseId)?.name} has unsaved
-              changes.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep editing</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => pendingCloseId && closeFileNow(pendingCloseId)}
-            >
-              Discard changes
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save query</DialogTitle>
+            <DialogDescription>Give this query a name to save it locally.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleConfirmSave();
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-2">
+              <Label htmlFor="save-query-name">Name</Label>
+              <Input
+                id="save-query-name"
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                placeholder="e.g. Active users"
+                autoFocus
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setSaveDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSavingQuery || !saveName.trim()}>
+                {isSavingQuery ? "Saving..." : "Save"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* JSON Cell Inspector Sheet */}
       <Sheet open={Boolean(inspectedJson)} onOpenChange={(open) => !open && setInspectedJson(null)}>

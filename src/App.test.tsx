@@ -6,21 +6,17 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import App from "./App";
 
 vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count, estimateSize }: { count: number; estimateSize: () => number }) => ({
-    getTotalSize: () => count * estimateSize(),
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getTotalSize: () => count * 28,
     getVirtualItems: () =>
       Array.from({ length: count }, (_, index) => ({
         index,
+        start: index * 28,
+        end: (index + 1) * 28,
+        size: 28,
         key: index,
-        start: index * estimateSize(),
-        size: estimateSize(),
-        end: (index + 1) * estimateSize(),
       })),
   }),
-}));
-
-vi.mock("@/components/query/CodeMirrorEditor", () => ({
-  default: () => <textarea aria-label="Query editor" />,
 }));
 
 vi.mock("@/bindings", () => ({
@@ -49,13 +45,20 @@ vi.mock("@/bindings", () => ({
       isReadOnly: true,
       prodWritesUnlocked: false,
     }),
-    listAuditLog: vi.fn().mockResolvedValue([]),
+    listAuditLog: vi.fn().mockResolvedValue({ entries: [], total: 0 }),
     listSchemaItems: vi
       .fn()
       .mockResolvedValue([{ schema: "public", name: "events", kind: "table" }]),
     executeQuery: vi.fn().mockResolvedValue({
       type: "relational",
-      data: { columns: [], rows: [], page: 0, pageSize: 50, hasMore: false, elapsedMs: 2 },
+      data: {
+        columns: [{ name: "id", dataType: "int4" }],
+        rows: [[{ kind: "int", value: 1 }]],
+        page: 0,
+        pageSize: 100,
+        hasMore: false,
+        elapsedMs: 4,
+      },
     }),
     cancelQuery: vi.fn(),
     listQueryHistory: vi.fn().mockResolvedValue([]),
@@ -68,7 +71,7 @@ describe("App", () => {
     cleanup();
   });
 
-  it("previews selected tables and opens Command Palette on Ctrl+K", async () => {
+  it("renders without topbar, opens table tab with 100-row preview, and opens Command Palette on Ctrl+K", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -82,19 +85,23 @@ describe("App", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getAllByText("Prod Analytics").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText("Read-Only Enforced")).toBeInTheDocument();
     });
-    expect(screen.getByText("Read-Only Enforced")).toBeInTheDocument();
 
-    const table = await screen.findByTitle("Click to preview rows");
-    fireEvent.click(table);
+    expect(screen.queryByRole("banner")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Query 1" })).toBeInTheDocument();
+
+    const tableBtn = await screen.findByText("public.events");
+    fireEvent.click(tableBtn);
+    expect(commands.executeQuery).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(tableBtn);
+
     await waitFor(() => {
       expect(commands.executeQuery).toHaveBeenCalledWith(
         expect.objectContaining({
-          query: "SELECT * FROM public.events LIMIT 100;",
-          collection: null,
-          mongoOperation: null,
-          page: 0,
+          query: "SELECT * FROM public.events",
+          pageSize: 100,
         }),
       );
     });

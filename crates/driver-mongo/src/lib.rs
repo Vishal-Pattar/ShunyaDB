@@ -8,7 +8,7 @@ use mongodb::{
 use shunyadb_core::{
     AppError, DatabaseEngine, DriverCapabilities,
     connections::ConnectionProfile,
-    query::{DocumentPage, QueryRequest, SchemaItem, SchemaItemKind},
+    query::{DocumentPage, QueryRequest, SchemaItem, SchemaItemKind, TableColumnInfo},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -39,25 +39,19 @@ fn parse_replace_payload(raw: &str) -> Result<(Document, Document), AppError> {
         .get("replacement")
         .cloned()
         .ok_or_else(|| AppError::InvalidInput("replaceOne replacement is required".to_owned()))?;
-    let filter = match Bson::try_from(filter)
+    let Bson::Document(filter) = Bson::try_from(filter)
         .map_err(|_| AppError::InvalidInput("invalid replaceOne filter".to_owned()))?
-    {
-        Bson::Document(doc) => doc,
-        _ => {
-            return Err(AppError::InvalidInput(
-                "replaceOne filter must be an object".to_owned(),
-            ));
-        }
+    else {
+        return Err(AppError::InvalidInput(
+            "replaceOne filter must be an object".to_owned(),
+        ));
     };
-    let replacement = match Bson::try_from(replacement)
+    let Bson::Document(replacement) = Bson::try_from(replacement)
         .map_err(|_| AppError::InvalidInput("invalid replacement document".to_owned()))?
-    {
-        Bson::Document(doc) => doc,
-        _ => {
-            return Err(AppError::InvalidInput(
-                "replaceOne replacement must be an object".to_owned(),
-            ));
-        }
+    else {
+        return Err(AppError::InvalidInput(
+            "replaceOne replacement must be an object".to_owned(),
+        ));
     };
     let filter_id = filter.get("_id").ok_or_else(|| {
         AppError::InvalidInput("replaceOne must target a document by _id".to_owned())
@@ -116,6 +110,65 @@ async fn connect_client(
     Client::with_uri_str(&uri)
         .await
         .map_err(|e| AppError::ConnectionFailed(format!("MongoDB connect failed: {e}")))
+}
+
+/// Infers field structure by sampling up to 20 documents from a `MongoDB` collection.
+pub async fn describe_collection(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    collection_name: &str,
+    cancel: CancellationToken,
+) -> Result<Vec<TableColumnInfo>, AppError> {
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let db = client.database(profile.database.trim());
+    let coll = db.collection::<Document>(collection_name.trim());
+    let cursor = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = coll.find(Document::new()).limit(20) => {
+            res.map_err(|e| AppError::ConnectionFailed(format!("MongoDB sample failed: {e}")))?
+        }
+    };
+    let docs: Vec<Document> = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = cursor.try_collect() => {
+            res.map_err(|e| AppError::ConnectionFailed(format!("MongoDB sample read failed: {e}")))?
+        }
+    };
+
+    let mut fields: Vec<TableColumnInfo> = Vec::new();
+    for doc in docs {
+        for (key, value) in doc {
+            if !fields.iter().any(|f| f.name == key) {
+                fields.push(TableColumnInfo {
+                    is_primary_key: key == "_id",
+                    name: key,
+                    data_type: bson_type_name(&value).to_owned(),
+                    nullable: true,
+                    default_value: None,
+                });
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn bson_type_name(val: &Bson) -> &'static str {
+    match val {
+        Bson::Double(_) => "Double",
+        Bson::String(_) => "String",
+        Bson::Array(_) => "Array",
+        Bson::Document(_) => "Document",
+        Bson::Boolean(_) => "Boolean",
+        Bson::Null => "Null",
+        Bson::Int32(_) => "Int32",
+        Bson::Int64(_) => "Int64",
+        Bson::DateTime(_) => "DateTime",
+        Bson::ObjectId(_) => "ObjectId",
+        _ => "Bson",
+    }
 }
 
 /// Lists collections in the configured `MongoDB` database.
@@ -341,7 +394,7 @@ mod tests {
     fn parses_extended_json_ids_as_bson_object_ids() {
         let doc =
             parse_extended_document(r#"{"_id":{"$oid":"507f1f77bcf86cd799439011"}}"#, "document")
-                .unwrap();
+                .unwrap_or_else(|e| panic!("unexpected parse error: {e}"));
         assert!(matches!(doc.get("_id"), Some(Bson::ObjectId(_))));
     }
 

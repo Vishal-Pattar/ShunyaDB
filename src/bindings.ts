@@ -15,8 +15,9 @@ export const commands = {
 	getActiveSession: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState | null>("get_active_session", undefined, options),
 	unlockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("unlock_prod_writes", { connectionId }, options),
 	lockProdWrites: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("lock_prod_writes", { connectionId }, options),
-	listAuditLog: (limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AuditEntry[]>("list_audit_log", { limit }, options),
+	listAuditLog: (limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<AuditLogPage>("list_audit_log", { limit, offset }, options),
 	listSchemaItems: (connectionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SchemaItem[]>("list_schema_items", { connectionId }, options),
+	getTableStructure: (connectionId: string, schema: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<TableColumnInfo_Serialize[]>("get_table_structure", { connectionId, schema, name }, options),
 	executeQuery: (request: QueryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueryResult>("execute_query", { request }, options),
 	cancelQuery: (queryId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_query", { queryId }, options),
 	updateCell: (request: CellUpdateRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_cell", { request }, options),
@@ -49,6 +50,12 @@ export type AuditEntry = {
 	statementKind: StatementKind,
 	statementPreview: string,
 	status: string,
+};
+
+/**  Paginated local audit log response. */
+export type AuditLogPage = {
+	entries: AuditEntry[],
+	total: number,
 };
 
 /**  Safe parameterized single-cell update request for relational tables. */
@@ -318,3 +325,24 @@ export type SslMode = "disable" | "prefer" | "require" | "verifyFull";
 
 /**  Classification of a statement before execution. */
 export type StatementKind = "read" | "write" | "destructive";
+
+/**  Column or inferred field metadata for table/collection structure inspection. */
+export type TableColumnInfo = TableColumnInfo_Serialize | TableColumnInfo_Deserialize;
+
+/**  Column or inferred field metadata for table/collection structure inspection. */
+export type TableColumnInfo_Deserialize = {
+	name: string,
+	dataType: string,
+	nullable: boolean,
+	defaultValue?: string | null,
+	isPrimaryKey: boolean,
+};
+
+/**  Column or inferred field metadata for table/collection structure inspection. */
+export type TableColumnInfo_Serialize = {
+	name: string,
+	dataType: string,
+	nullable: boolean,
+	defaultValue: string | null,
+	isPrimaryKey: boolean,
+};

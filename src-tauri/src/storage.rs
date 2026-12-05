@@ -10,6 +10,14 @@ use shunyadb_core::{
 };
 use uuid::Uuid;
 
+/// Paginated local audit log response.
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogPage {
+    pub entries: Vec<AuditEntry>,
+    pub total: u32,
+}
+
 /// Local SQLite store for non-sensitive connection metadata and audit logs.
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
@@ -288,20 +296,25 @@ impl SqliteStore {
         })
     }
 
-    pub fn list_audit_log(&self, limit: u32) -> Result<Vec<AuditEntry>, AppError> {
+    pub fn list_audit_log(&self, limit: u32, offset: u32) -> Result<AuditLogPage, AppError> {
         let conn = Self::open_conn(&self.db_path)?;
+        let total_i64: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .map_err(|e| AppError::StorageError(format!("count audit_log: {e}")))?;
+        let total = u32::try_from(total_i64.max(0)).unwrap_or(u32::MAX);
+
         let mut stmt = conn
             .prepare(
                 "SELECT id, timestamp_utc, connection_id, connection_name,
                         environment, statement_kind, statement_preview, status
                  FROM audit_log
                  ORDER BY id DESC
-                 LIMIT ?1",
+                 LIMIT ?1 OFFSET ?2",
             )
             .map_err(|e| AppError::StorageError(format!("prepare list_audit_log: {e}")))?;
 
         let rows = stmt
-            .query_map(params![i64::from(limit)], |row| {
+            .query_map(params![i64::from(limit), i64::from(offset)], |row| {
                 let env_raw: String = row.get(4)?;
                 let kind_raw: String = row.get(5)?;
                 let environment = EnvironmentTag::parse(&env_raw).map_err(|e| {
@@ -332,11 +345,11 @@ impl SqliteStore {
             })
             .map_err(|e| AppError::StorageError(format!("query list_audit_log: {e}")))?;
 
-        let mut out = Vec::new();
+        let mut entries = Vec::new();
         for row in rows {
-            out.push(row.map_err(|e| AppError::StorageError(format!("read audit row: {e}")))?);
+            entries.push(row.map_err(|e| AppError::StorageError(format!("read audit row: {e}")))?);
         }
-        Ok(out)
+        Ok(AuditLogPage { entries, total })
     }
 
     pub fn record_query_history(&self, entry: &NewQueryHistory<'_>) -> Result<(), AppError> {
@@ -608,9 +621,10 @@ mod tests {
         assert_eq!(entry.statement_kind, StatementKind::Read);
 
         let logs = store
-            .list_audit_log(10)
+            .list_audit_log(10, 0)
             .unwrap_or_else(|e| panic!("list audit failed: {e}"));
-        assert_eq!(logs.len(), 1);
+        assert_eq!(logs.total, 1);
+        assert_eq!(logs.entries.len(), 1);
 
         store
             .delete_connection(&saved.id)

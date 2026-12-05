@@ -1,8 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Eye, RefreshCw, Search, Table2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Braces, Columns3, Eye, MoreVertical, RefreshCw, Search, Table2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import type { SchemaItem } from "@/bindings";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -15,6 +21,7 @@ interface SchemaExplorerProps {
   onRefresh: () => void;
   onSelect: (item: SchemaItem) => void;
   onOpen: (item: SchemaItem) => void;
+  onViewSchema: (item: SchemaItem) => void;
 }
 
 export function SchemaExplorer({
@@ -26,17 +33,10 @@ export function SchemaExplorer({
   onRefresh,
   onSelect,
   onOpen,
+  onViewSchema,
 }: SchemaExplorerProps) {
   const parentRef = useRef<HTMLDivElement>(null);
-  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [filter, setFilter] = useState("");
-
-  useEffect(
-    () => () => {
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-    },
-    [],
-  );
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -124,22 +124,12 @@ export function SchemaExplorer({
                   ? item.name
                   : `${item.schema}.${item.name}`;
               const isSelected = selectedName === fullName;
-              const ObjectIcon = item.kind === "view" ? Eye : Table2;
+              const ObjectIcon =
+                item.kind === "collection" ? Braces : item.kind === "view" ? Eye : Table2;
 
               return (
-                <button
+                <div
                   key={`${item.schema}.${item.name}`}
-                  type="button"
-                  aria-pressed={isSelected}
-                  title={`Click to preview ${item.kind === "collection" ? "documents" : "rows"}`}
-                  onClick={() => {
-                    onSelect(item);
-                    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-                    previewTimerRef.current = setTimeout(() => {
-                      onOpen(item);
-                      previewTimerRef.current = null;
-                    }, 220);
-                  }}
                   style={{
                     position: "absolute",
                     top: 0,
@@ -148,25 +138,60 @@ export function SchemaExplorer({
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`flex items-center justify-between gap-2 rounded-md px-2.5 text-left text-sm font-mono truncate transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  className={`group flex items-center justify-between gap-1 rounded-md px-2 text-sm font-mono transition-colors ${
                     isSelected
                       ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
                       : "text-sidebar-foreground hover:bg-sidebar-accent/70"
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ObjectIcon
-                      aria-hidden="true"
-                      className={`size-4 shrink-0 ${isSelected ? "" : "text-muted-foreground"}`}
-                    />
-                    <span className="truncate">{fullName}</span>
-                  </span>
-                  {item.kind === "view" && (
-                    <span className="text-xs font-sans uppercase text-muted-foreground shrink-0">
-                      view
-                    </span>
-                  )}
-                </button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => onSelect(item)}
+                        onDoubleClick={() => onOpen(item)}
+                        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                      >
+                        <ObjectIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+                        <span className="truncate">{fullName}</span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="right">
+                      Double-click to open {item.kind === "collection" ? "documents" : "rows"}
+                    </TooltipContent>
+                  </Tooltip>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {item.kind === "view" && (
+                      <span className="text-xs font-sans uppercase text-muted-foreground">
+                        view
+                      </span>
+                    )}
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-6 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 text-muted-foreground"
+                          aria-label={`Actions for ${fullName}`}
+                        >
+                          <MoreVertical className="size-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => onOpen(item)}>
+                          <Table2 className="size-3.5" />
+                          Open Data
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => onViewSchema(item)}>
+                          <Columns3 className="size-3.5" />
+                          View Schema
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </div>
               );
             })}
           </div>

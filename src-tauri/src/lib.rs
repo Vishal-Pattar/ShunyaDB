@@ -11,11 +11,10 @@ use shunyadb_core::{
     connections::{ConnectionInput, ConnectionProfile, ConnectionTestResult, SecretStore},
     query::{
         CellUpdateRequest, CellValue, ExportFormat, QueryHistoryItem, QueryRequest, QueryResult,
-        SaveQueryInput, SavedQuery, SchemaItem,
+        SaveQueryInput, SavedQuery, SchemaItem, TableColumnInfo,
     },
     safety::{
-        AuditEntry, SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo,
-        classify_sql,
+        SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo, classify_sql,
     },
 };
 use tauri::{Manager, State};
@@ -28,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     safety::SafetyManager,
     secrets::KeyringSecretStore,
-    storage::{NewQueryHistory, SqliteStore},
+    storage::{AuditLogPage, NewQueryHistory, SqliteStore},
 };
 
 #[derive(Debug)]
@@ -327,10 +326,12 @@ async fn lock_prod_writes(
 async fn list_audit_log(
     state: State<'_, AppState>,
     limit: Option<u32>,
-) -> Result<Vec<AuditEntry>, ErrorPayload> {
+    offset: Option<u32>,
+) -> Result<AuditLogPage, ErrorPayload> {
     let store = Arc::clone(&state.store);
-    let max_rows = limit.unwrap_or(50).min(500);
-    spawn_blocking(move || store.list_audit_log(max_rows))
+    let max_rows = limit.unwrap_or(25).clamp(1, 500);
+    let row_offset = offset.unwrap_or(0);
+    spawn_blocking(move || store.list_audit_log(max_rows, row_offset))
         .await
         .map_err(|_| map_err(&AppError::Internal))?
         .map_err(|e| map_err(&e))
@@ -377,6 +378,66 @@ async fn list_schema_items(
 
     match res {
         Ok(Ok(items)) => Ok(items),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn get_table_structure(
+    state: State<'_, AppState>,
+    connection_id: String,
+    schema: String,
+    name: String,
+) -> Result<Vec<TableColumnInfo>, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let id = connection_id.clone();
+
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        let profile = store.get_connection(&id)?;
+        let secret = secrets.get_secret(&id)?;
+        Ok((profile, secret))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                spawn_blocking(move || sqlite_driver::describe_table(&db_path, &name))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::describe_table(
+                    &profile,
+                    secret.as_deref(),
+                    &schema,
+                    &name,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::describe_collection(
+                    &profile,
+                    secret.as_deref(),
+                    &name,
+                    cancel,
+                )
+                .await
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(cols)) => Ok(cols),
         Ok(Err(e)) => Err(map_err(&e)),
         Err(_) => Err(map_err(&AppError::QueryTimeout)),
     }
@@ -843,6 +904,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         lock_prod_writes,
         list_audit_log,
         list_schema_items,
+        get_table_structure,
         execute_query,
         cancel_query,
         update_cell,
