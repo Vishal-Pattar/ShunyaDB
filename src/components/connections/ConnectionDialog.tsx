@@ -1,4 +1,3 @@
-import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
   ConnectionInput,
@@ -8,8 +7,24 @@ import type {
   SslMode,
 } from "@/bindings";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { parseConnectionUrl } from "@/lib/parseConnectionUrl";
 
 interface ConnectionDialogProps {
   open: boolean;
@@ -43,9 +58,13 @@ export function ConnectionDialog({
   const [environment, setEnvironment] = useState<EnvironmentTag>("dev");
   const [sslMode, setSslMode] = useState<SslMode>("prefer");
   const [secret, setSecret] = useState("");
+  const [importUrl, setImportUrl] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setImportUrl("");
+    setUrlError(null);
     if (editing) {
       setName(editing.name);
       setEngine(editing.engine);
@@ -69,8 +88,6 @@ export function ConnectionDialog({
     }
   }, [open, editing]);
 
-  if (!open) return null;
-
   const isSqlite = engine === "sqlite";
 
   const handleEngineChange = (next: DatabaseEngine) => {
@@ -78,6 +95,23 @@ export function ConnectionDialog({
     if (!editing) {
       setPort(DEFAULT_PORTS[next]);
       setHost(next === "sqlite" ? "local" : "127.0.0.1");
+    }
+  };
+
+  const handleImportUrl = (raw?: string) => {
+    setUrlError(null);
+    try {
+      const parsed = parseConnectionUrl(raw ?? importUrl);
+      if (!name.trim()) setName(parsed.name);
+      setEngine(parsed.engine);
+      setHost(parsed.host);
+      setPort(parsed.port);
+      setDatabase(parsed.database);
+      setUsername(parsed.username);
+      setSslMode(parsed.sslMode);
+      setSecret(parsed.secret);
+    } catch (err) {
+      setUrlError(err instanceof Error ? err.message : "Could not parse URL");
     }
   };
 
@@ -98,23 +132,41 @@ export function ConnectionDialog({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="conn-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-    >
-      <div className="w-full max-w-md rounded-lg border border-border bg-card text-card-foreground shadow-lg">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <h2 id="conn-dialog-title" className="text-sm font-semibold">
-            {editing ? "Edit Connection" : "New Connection"}
-          </h2>
-          <Button variant="ghost" size="icon" aria-label="Close dialog" onClick={onClose}>
-            <X className="size-4" />
-          </Button>
-        </div>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{editing ? "Edit Connection" : "New Connection"}</DialogTitle>
+          <DialogDescription>
+            Secrets are stored exclusively in Windows Credential Manager.
+          </DialogDescription>
+        </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 p-5">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2.5">
+            <Label htmlFor="conn-import-url">Quick Import from URL</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                id="conn-import-url"
+                type="password"
+                placeholder="postgres://... or mongodb+srv://... or sqlite:///..."
+                value={importUrl}
+                onChange={(e) => setImportUrl(e.target.value)}
+                className="h-8 text-xs font-mono"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 text-xs shrink-0"
+                disabled={!importUrl.trim()}
+                onClick={() => handleImportUrl()}
+              >
+                Import
+              </Button>
+            </div>
+            {urlError && <p className="text-[11px] text-destructive">{urlError}</p>}
+          </div>
+
           <div className="space-y-1.5">
             <Label htmlFor="conn-name">Connection Name</Label>
             <Input
@@ -126,33 +178,36 @@ export function ConnectionDialog({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor="conn-engine">Engine</Label>
-              <select
-                id="conn-engine"
-                value={engine}
-                onChange={(e) => handleEngineChange(e.target.value as DatabaseEngine)}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="sqlite">SQLite</option>
-                <option value="postgres">PostgreSQL</option>
-                <option value="mongoDb">MongoDB</option>
-              </select>
+              <Label>Engine</Label>
+              <Select value={engine} onValueChange={(v) => handleEngineChange(v as DatabaseEngine)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="sqlite">SQLite</SelectItem>
+                  <SelectItem value="postgres">PostgreSQL</SelectItem>
+                  <SelectItem value="mongoDb">MongoDB</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="conn-env">Environment</Label>
-              <select
-                id="conn-env"
+              <Label>Environment</Label>
+              <Select
                 value={environment}
-                onChange={(e) => setEnvironment(e.target.value as EnvironmentTag)}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onValueChange={(v) => setEnvironment(v as EnvironmentTag)}
               >
-                <option value="dev">dev</option>
-                <option value="staging">staging</option>
-                <option value="prod">prod (read-only default)</option>
-              </select>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="dev">dev</SelectItem>
+                  <SelectItem value="staging">staging</SelectItem>
+                  <SelectItem value="prod">prod (read-only default)</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -195,7 +250,7 @@ export function ConnectionDialog({
 
           {!isSqlite && (
             <>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="conn-user">Username</Label>
                   <Input
@@ -205,27 +260,23 @@ export function ConnectionDialog({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="conn-ssl">SSL / TLS Mode</Label>
-                  <select
-                    id="conn-ssl"
-                    value={sslMode}
-                    onChange={(e) => setSslMode(e.target.value as SslMode)}
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <option value="disable">disable</option>
-                    <option value="prefer">prefer</option>
-                    <option value="require">require</option>
-                  </select>
+                  <Label>SSL / TLS Mode</Label>
+                  <Select value={sslMode} onValueChange={(v) => setSslMode(v as SslMode)}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="disable">disable</SelectItem>
+                      <SelectItem value="prefer">prefer</SelectItem>
+                      <SelectItem value="require">require</SelectItem>
+                      <SelectItem value="verifyFull">verify-full</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="conn-secret">
-                  Password / Connection URI{" "}
-                  <span className="text-muted-foreground font-normal">
-                    (stored in Windows Credential Manager)
-                  </span>
-                </Label>
+                <Label htmlFor="conn-secret">Password / Connection URI</Label>
                 <Input
                   id="conn-secret"
                   type="password"
@@ -245,16 +296,16 @@ export function ConnectionDialog({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
               Cancel
             </Button>
             <Button type="submit" disabled={isSaving}>
               {isSaving ? "Saving..." : editing ? "Save Changes" : "Create Connection"}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
