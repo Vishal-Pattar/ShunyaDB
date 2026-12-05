@@ -14,52 +14,52 @@
 ---
 
 ## Phase 1 — Connections, Secrets & Production Safety
-- [ ] Local SQLite store (`rusqlite`) for connection profiles (no secrets) and local audit log
-- [ ] Windows Credential Manager integration via `keyring` for passwords/URIs
-- [ ] Connection manager UI (create, edit, test connection, delete, environment tag: `dev` / `staging` / `prod`)
-- [ ] **Production safety**:
-  - [ ] `prod`-tagged connections default to read-only (enforced in Rust, not just UI)
-  - [ ] Persistent environment color banner in UI when connected to `prod`
-  - [ ] Explicit per-session write unlock flow with confirmation
-  - [ ] Statement classifier (`read`, `write`, `destructive`) in Rust before execution
-  - [ ] Local audit log recording every executed statement (never secrets or result data)
+- [x] Local SQLite store (`rusqlite`) for connection profiles (no secrets) and local audit log
+- [x] Windows Credential Manager integration via `keyring` for passwords/URIs
+- [x] Connection manager UI (create, edit, test connection, delete, environment tag: `dev` / `staging` / `prod`, supporting `SQLite`, `PostgreSQL`, and `MongoDB`)
+- [x] **Production safety**:
+  - [x] `prod`-tagged connections default to read-only (enforced in Rust, not just UI)
+  - [x] Persistent environment color banner in UI when connected to `prod`
+  - [x] Explicit per-session write unlock flow with confirmation
+  - [x] Statement classifier (`read`, `write`, `destructive`) in Rust before execution
+  - [x] Local audit log recording every executed statement (never secrets or result data)
 
 **Exit criteria:** Users can save, test, and connect to both Docker Postgres and Docker MongoDB; secrets are stored only in Windows Credential Manager; `prod` connections block writes at the Rust layer until explicitly unlocked; audit log records all executed statements.
 
 ---
 
 ## Phase 2 — Schema Explorer & Driver Read Queries
-- [ ] `DatabaseDriver` trait & `DriverCapabilities` implemented for PostgreSQL (`tokio-postgres`) and MongoDB (`mongodb`)
-- [ ] Virtualized schema/database/table/collection explorer
-- [ ] Query execution with timeout, cancellation token, and paginated/streamed results
-- [ ] Distinct result models: relational rows/columns for Postgres, BSON/JSON documents for MongoDB
+- [x] `DatabaseDriver` trait & `DriverCapabilities` implemented for SQLite (`rusqlite`), PostgreSQL (`tokio-postgres`), and MongoDB (`mongodb`)
+- [x] Virtualized schema/database/table/collection explorer
+- [x] Query execution with timeout, cancellation token, and paginated/streamed results
+- [x] Distinct result models: relational rows/columns for SQLite & Postgres, BSON/JSON documents for MongoDB
 
 **Exit criteria:** Explorer lists schemas/tables/collections cleanly; queries against 1M+ row Postgres table and nested MongoDB collections paginate/stream without freezing UI and support mid-flight cancellation.
 
 ---
 
 ## Phase 3 — Data Grid, Document Viewer & Safe Writes
-- [ ] Virtualized data grid (TanStack Table + TanStack Virtual) handling 100k+ rows smoothly
-- [ ] Structured JSON/BSON document & JSONB inspector
-- [ ] Destructive statement confirmation modal (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, Mongo `deleteMany`/`drop`)
-- [ ] Safe inline cell/document editing (respecting read-only & `prod` unlock state)
+- [x] Virtualized data grid (TanStack Table + TanStack Virtual) handling 100k+ rows smoothly
+- [x] Structured JSON/BSON document & JSONB inspector
+- [x] Destructive statement confirmation modal (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, Mongo `deleteMany`/`drop`)
+- [x] Safe inline cell/document editing (respecting read-only & `prod` unlock state)
 
 **Exit criteria:** Scrolling 100k+ rows stays smooth; destructive statements require explicit confirmation; read-only connections reject writes in Rust.
 
 ---
 
 ## Phase 4 — Query Editor, History & Export
-- [ ] Lazy-loaded CodeMirror 6 editor with SQL and MongoDB query modes
-- [ ] Query history & saved queries stored in local SQLite
-- [ ] Streaming CSV / JSON export via Tauri dialog plugin
+- [x] Lazy-loaded CodeMirror 6 editor with SQL and MongoDB query modes
+- [x] Query history & saved queries stored in local SQLite
+- [x] Streaming CSV / JSON export via Tauri dialog plugin
 
 **Exit criteria:** Startup remains under ~1.5 s (editor lazy-loaded); users can author, run, save, and export queries for both engines.
 
 ---
 
 ## Phase 5 — Polish, Shortcuts, Command Palette & Packaging
-- [ ] Global command palette and full keyboard-first navigation
-- [ ] Light/dark theme polish and accessibility audit
-- [ ] Performance & memory profiling; release build (`LTO`, stripped) and installer size tracking
+- [x] Global command palette (`Ctrl+K`) and full keyboard-first navigation (`Ctrl+N`, `Ctrl+Shift+L`, `Ctrl+Enter`)
+- [x] Official `shadcn/ui` component migration, preset `b6FSSY544` with `#333E48` dark background, responsive `Sheet` sidebar, and accessibility polish
+- [x] Release profile (`LTO`, `codegen-units = 1`, stripped) and Windows NSIS installer bundling enabled in `tauri.conf.json`
 
 **Exit criteria:** Cold start < 1.5 s, all shortcuts and command palette entries work, release installer builds cleanly on Windows with zero warnings.

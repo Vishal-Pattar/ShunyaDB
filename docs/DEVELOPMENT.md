@@ -38,3 +38,4 @@ Use `just` recipes rather than ad-hoc commands:
 - **Phase 0 (`pnpm install` build script error):** pnpm 12 blocked `esbuild` postinstall (`ERR_PNPM_IGNORED_BUILDS`). **Fix:** Added `allowBuilds: { esbuild: true }` in `pnpm-workspace.yaml`.
 - **Phase 0 (Biome 2.6 CSS `@theme` / `@custom-variant` parse error):** Biome rejected Tailwind v4 directives. **Fix:** Enabled `css.parser.tailwindDirectives: true` in `biome.json`.
 - **Phase 0 (Vite `EBUSY` watching `target/`):** `just dev` failed with `EBUSY: resource busy or locked, watch 'K:\ShunyaDB\target\...'`. **Fix:** Added `"**/target/**"` to `server.watch.ignored` in `vite.config.ts`.
+- **Phase 5 (`rustls` `CryptoProvider::install_default()` panic):** Both `ring` (`mongodb`) and `aws-lc-rs` (`rustls-platform-verifier`) features were active on `rustls 0.23`. **Fix:** Enabled `ring` on `rustls` in `Cargo.toml` and called `rustls::crypto::ring::default_provider().install_default()` at startup in `src-tauri/src/lib.rs`.
