@@ -20,6 +20,7 @@ import {
   type SavedQuery,
   type SessionSafetyState,
 } from "@/bindings";
+import { ErrorAlert } from "@/components/ErrorAlert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,6 +52,7 @@ import {
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { UiError } from "@/lib/errors";
 import { DataGrid } from "./DataGrid";
 import { DocumentList } from "./DocumentList";
 import { JsonInspector } from "./JsonInspector";
@@ -69,7 +71,10 @@ interface QueryWorkbenchProps {
   page: number;
   isRunning: boolean;
   result: QueryResult | null;
-  errorMessage: string | null;
+  errorMessage: UiError | string | null;
+  onDiagnose?: () => void;
+  onEditConnection?: () => void;
+  onUnlockWrites?: () => void;
   history: QueryHistoryItem[];
   historyLoading: boolean;
   savedQueries: SavedQuery[];
@@ -107,6 +112,9 @@ export function QueryWorkbench({
   isRunning,
   result,
   errorMessage,
+  onDiagnose,
+  onEditConnection,
+  onUnlockWrites,
   history,
   historyLoading,
   savedQueries,
@@ -417,12 +425,14 @@ export function QueryWorkbench({
 
             <TabsContent value="results" className="flex-1 min-h-0 m-0 flex flex-col">
               {errorMessage && (
-                <div
-                  role="alert"
-                  className="m-4 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive shrink-0"
-                >
-                  {errorMessage}
-                </div>
+                <ErrorAlert
+                  error={errorMessage}
+                  className="m-4 shrink-0"
+                  onRetry={() => onRun(0, defaultTimeoutMs)}
+                  onDiagnose={onDiagnose}
+                  onEditConnection={onEditConnection}
+                  onUnlockWrites={onUnlockWrites}
+                />
               )}
 
               {exportStatus && (

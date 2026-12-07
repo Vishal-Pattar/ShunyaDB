@@ -7,8 +7,11 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use rusqlite::Connection;
 use shunyadb_core::{
-    AppError, AppInfo, DatabaseEngine, ErrorPayload,
+    AppError, AppInfo, DatabaseEngine, ErrorCode, ErrorPayload,
     connections::{ConnectionInput, ConnectionProfile, ConnectionTestResult, SecretStore},
+    diagnostics::{
+        ConnectionDiagnosticsReport, DiagnosticStepResult, DiagnosticStepStatus, diagnose_error,
+    },
     query::{
         AlterColumnAction, AlterTableColumnRequest, CellUpdateRequest, CellValue,
         CreateObjectRequest, DropObjectRequest, ExportFormat, QueryHistoryItem, QueryRequest,
@@ -121,8 +124,59 @@ async fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(),
     .map_err(|e| map_err(&e))
 }
 
+async fn verify_driver_ping(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    cancel: CancellationToken,
+) -> Result<String, AppError> {
+    match profile.engine {
+        DatabaseEngine::Sqlite => {
+            let db_path = PathBuf::from(profile.database.trim());
+            spawn_blocking(move || -> Result<String, AppError> {
+                let conn = Connection::open(&db_path)
+                    .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+                conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                    .map_err(|e| {
+                        AppError::ConnectionFailed(format!("SQLite health query failed: {e}"))
+                    })?;
+                Ok("SQLite SELECT 1 health check passed.".to_owned())
+            })
+            .await
+            .map_err(|_| AppError::Internal)?
+        }
+        DatabaseEngine::Postgres => {
+            if profile.database.trim().is_empty() {
+                let dbs = shunyadb_driver_postgres::list_databases(profile, secret, cancel).await?;
+                Ok(format!("Authenticated & listed {} database(s).", dbs.len()))
+            } else {
+                let items =
+                    shunyadb_driver_postgres::list_schema_items(profile, secret, cancel).await?;
+                Ok(format!(
+                    "Authenticated to '{}' & found {} schema object(s).",
+                    profile.database,
+                    items.len()
+                ))
+            }
+        }
+        DatabaseEngine::MongoDb => {
+            if profile.database.trim().is_empty() {
+                let dbs = shunyadb_driver_mongo::list_databases(profile, secret, cancel).await?;
+                Ok(format!("Authenticated & listed {} database(s).", dbs.len()))
+            } else {
+                let cols = shunyadb_driver_mongo::list_collections(profile, secret, cancel).await?;
+                Ok(format!(
+                    "Authenticated to '{}' & found {} collection(s).",
+                    profile.database,
+                    cols.len()
+                ))
+            }
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_lines)]
 async fn test_connection(
     state: State<'_, AppState>,
     id: String,
@@ -199,22 +253,300 @@ async fn test_connection(
                 DatabaseEngine::MongoDb => "MongoDB",
                 DatabaseEngine::Sqlite => "SQLite",
             };
-            let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
             match connect_res {
-                Ok(Ok(_stream)) => Ok(ConnectionTestResult {
+                Ok(Ok(_stream)) => {}
+                Ok(Err(e)) => {
+                    return Err(map_err(&AppError::ConnectionFailed(format!(
+                        "could not reach {addr}: {e}"
+                    ))));
+                }
+                Err(_) => {
+                    return Err(map_err(&AppError::ConnectionFailed(format!(
+                        "connection to {addr} timed out after 5s"
+                    ))));
+                }
+            }
+
+            let cancel = CancellationToken::new();
+            let verify_res = tokio::time::timeout(
+                Duration::from_secs(6),
+                verify_driver_ping(&profile, secret.as_deref(), cancel),
+            )
+            .await;
+
+            let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+            match verify_res {
+                Ok(Ok(_)) => Ok(ConnectionTestResult {
                     ok: true,
                     latency_ms,
-                    message: format!("Reachable: {engine_label} at {addr}"),
+                    message: format!("Connected & verified: {engine_label} at {addr}"),
                 }),
-                Ok(Err(e)) => Err(map_err(&AppError::ConnectionFailed(format!(
-                    "could not reach {addr}: {e}"
-                )))),
+                Ok(Err(e)) => Err(map_err(&e)),
                 Err(_) => Err(map_err(&AppError::ConnectionFailed(format!(
-                    "connection to {addr} timed out after 5s"
+                    "{engine_label} authentication/handshake timed out at {addr}"
                 )))),
             }
         }
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_lines)]
+async fn diagnose_connection(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ConnectionDiagnosticsReport, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
+    let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
+        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+    })
+    .await
+    .map_err(|_| map_err(&AppError::Internal))?
+    .map_err(|e| map_err(&e))?;
+
+    let started = Instant::now();
+    let mut steps = Vec::new();
+
+    // Step 1: Profile & Credential Store check
+    let mut can_continue = true;
+    match profile.engine {
+        DatabaseEngine::Sqlite => {
+            let trimmed = profile.database.trim();
+            if trimmed.is_empty() {
+                can_continue = false;
+                steps.push(DiagnosticStepResult {
+                    id: "config".to_owned(),
+                    label: "Profile & File Path".to_owned(),
+                    status: DiagnosticStepStatus::Failed,
+                    latency_ms: Some(0),
+                    detail: "SQLite file path is empty.".to_owned(),
+                    hint: Some(
+                        "Edit the connection and select a valid .db / .sqlite file.".to_owned(),
+                    ),
+                });
+            } else {
+                steps.push(DiagnosticStepResult {
+                    id: "config".to_owned(),
+                    label: "Profile & File Path".to_owned(),
+                    status: DiagnosticStepStatus::Passed,
+                    latency_ms: Some(0),
+                    detail: format!("Target file: {trimmed}"),
+                    hint: None,
+                });
+            }
+        }
+        DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
+            let host = profile.host.trim();
+            let is_srv = secret
+                .as_deref()
+                .is_some_and(|s| s.starts_with("mongodb+srv://"));
+            if host.is_empty() && !is_srv {
+                can_continue = false;
+                steps.push(DiagnosticStepResult {
+                    id: "config".to_owned(),
+                    label: "Profile & Credentials".to_owned(),
+                    status: DiagnosticStepStatus::Failed,
+                    latency_ms: Some(0),
+                    detail: "Host is empty.".to_owned(),
+                    hint: Some(
+                        "Edit the connection and enter a hostname or IP address.".to_owned(),
+                    ),
+                });
+            } else {
+                let cred_note = if secret.as_deref().is_some_and(|s| !s.is_empty()) {
+                    "Credentials loaded from Windows Credential Manager."
+                } else {
+                    "No password/URI saved (using trust/empty auth)."
+                };
+                steps.push(DiagnosticStepResult {
+                    id: "config".to_owned(),
+                    label: "Profile & Credentials".to_owned(),
+                    status: DiagnosticStepStatus::Passed,
+                    latency_ms: Some(0),
+                    detail: cred_note.to_owned(),
+                    hint: None,
+                });
+            }
+        }
+    }
+
+    // Step 2: Network / File Accessibility
+    if can_continue {
+        let step_start = Instant::now();
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let exists = db_path.exists();
+                let latency = u32::try_from(step_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+                if exists {
+                    steps.push(DiagnosticStepResult {
+                        id: "network".to_owned(),
+                        label: "File Accessibility".to_owned(),
+                        status: DiagnosticStepStatus::Passed,
+                        latency_ms: Some(latency),
+                        detail: "SQLite file exists on disk.".to_owned(),
+                        hint: None,
+                    });
+                } else {
+                    can_continue = false;
+                    steps.push(DiagnosticStepResult {
+                        id: "network".to_owned(),
+                        label: "File Accessibility".to_owned(),
+                        status: DiagnosticStepStatus::Failed,
+                        latency_ms: Some(latency),
+                        detail: "SQLite file was not found at the configured path.".to_owned(),
+                        hint: Some(
+                            "Verify the file path or create the database file first.".to_owned(),
+                        ),
+                    });
+                }
+            }
+            DatabaseEngine::MongoDb
+                if secret
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("mongodb+srv://")) =>
+            {
+                steps.push(DiagnosticStepResult {
+                    id: "network".to_owned(),
+                    label: "DNS & SRV Discovery".to_owned(),
+                    status: DiagnosticStepStatus::Passed,
+                    latency_ms: Some(0),
+                    detail: "Using mongodb+srv:// DNS discovery via driver.".to_owned(),
+                    hint: None,
+                });
+            }
+            DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
+                let addr = format!("{}:{}", profile.host.trim(), profile.port);
+                let tcp_res =
+                    tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await;
+                let latency = u32::try_from(step_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+                match tcp_res {
+                    Ok(Ok(_)) => {
+                        steps.push(DiagnosticStepResult {
+                            id: "network".to_owned(),
+                            label: "DNS & TCP Reachability".to_owned(),
+                            status: DiagnosticStepStatus::Passed,
+                            latency_ms: Some(latency),
+                            detail: format!("TCP connection to {addr} succeeded."),
+                            hint: None,
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        can_continue = false;
+                        let msg = format!("could not reach {addr}: {e}");
+                        let diag = diagnose_error(ErrorCode::ConnectionFailed, &msg);
+                        steps.push(DiagnosticStepResult {
+                            id: "network".to_owned(),
+                            label: "DNS & TCP Reachability".to_owned(),
+                            status: DiagnosticStepStatus::Failed,
+                            latency_ms: Some(latency),
+                            detail: msg,
+                            hint: diag.suggestions.into_iter().next().or(Some(diag.cause)),
+                        });
+                    }
+                    Err(_) => {
+                        can_continue = false;
+                        let msg = format!("TCP connection to {addr} timed out after 5s");
+                        let diag = diagnose_error(ErrorCode::ConnectionFailed, &msg);
+                        steps.push(DiagnosticStepResult {
+                            id: "network".to_owned(),
+                            label: "DNS & TCP Reachability".to_owned(),
+                            status: DiagnosticStepStatus::Failed,
+                            latency_ms: Some(latency),
+                            detail: msg,
+                            hint: diag.suggestions.into_iter().next().or(Some(diag.cause)),
+                        });
+                    }
+                }
+            }
+        }
+    } else {
+        steps.push(DiagnosticStepResult {
+            id: "network".to_owned(),
+            label: "Network / File Reachability".to_owned(),
+            status: DiagnosticStepStatus::Skipped,
+            latency_ms: None,
+            detail: "Skipped due to invalid profile configuration.".to_owned(),
+            hint: None,
+        });
+    }
+
+    // Step 3: TLS, Auth & Driver Health Ping
+    if can_continue {
+        let step_start = Instant::now();
+        let cancel = CancellationToken::new();
+        let ping_res: Result<String, AppError> = match tokio::time::timeout(
+            Duration::from_secs(8),
+            verify_driver_ping(&profile, secret.as_deref(), cancel),
+        )
+        .await
+        {
+            Ok(inner) => inner,
+            Err(_) => Err(AppError::ConnectionFailed(
+                "Driver authentication and ping timed out after 8s".to_owned(),
+            )),
+        };
+
+        let latency = u32::try_from(step_start.elapsed().as_millis()).unwrap_or(u32::MAX);
+        match ping_res {
+            Ok(detail) => {
+                steps.push(DiagnosticStepResult {
+                    id: "driver".to_owned(),
+                    label: "TLS, Auth & Health Ping".to_owned(),
+                    status: DiagnosticStepStatus::Passed,
+                    latency_ms: Some(latency),
+                    detail,
+                    hint: None,
+                });
+            }
+            Err(err) => {
+                let payload = ErrorPayload::from(&err);
+                let hint = payload.diagnosis.as_ref().and_then(|d| {
+                    d.suggestions
+                        .first()
+                        .cloned()
+                        .or_else(|| Some(d.cause.clone()))
+                });
+                steps.push(DiagnosticStepResult {
+                    id: "driver".to_owned(),
+                    label: "TLS, Auth & Health Ping".to_owned(),
+                    status: DiagnosticStepStatus::Failed,
+                    latency_ms: Some(latency),
+                    detail: payload.message,
+                    hint,
+                });
+            }
+        }
+    } else {
+        steps.push(DiagnosticStepResult {
+            id: "driver".to_owned(),
+            label: "TLS, Auth & Health Ping".to_owned(),
+            status: DiagnosticStepStatus::Skipped,
+            latency_ms: None,
+            detail: "Skipped because the network/file step failed.".to_owned(),
+            hint: None,
+        });
+    }
+
+    let total_latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let failed_step = steps
+        .iter()
+        .find(|s| s.status == DiagnosticStepStatus::Failed);
+    let ok = failed_step.is_none();
+    let summary = match failed_step {
+        None => format!("All checks passed ({total_latency_ms}ms). Ready to connect."),
+        Some(step) => format!("Failed at {}: {}", step.label, step.detail),
+    };
+
+    Ok(ConnectionDiagnosticsReport {
+        connection_id: profile.id,
+        ok,
+        summary,
+        total_latency_ms,
+        steps,
+    })
 }
 
 #[tauri::command]
@@ -1237,6 +1569,7 @@ fn build_specta() -> Builder<tauri::Wry> {
         save_connection,
         delete_connection,
         test_connection,
+        diagnose_connection,
         connect_session,
         disconnect_session,
         get_active_session,

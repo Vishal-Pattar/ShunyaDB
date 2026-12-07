@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod diagnostics;
 pub mod query;
 pub mod safety;
 
@@ -70,6 +71,7 @@ pub struct ErrorPayload {
     pub code: ErrorCode,
     pub message: String,
     pub retryable: bool,
+    pub diagnosis: Option<diagnostics::ErrorDiagnosis>,
 }
 
 /// Core error enum for `ShunyaDB` domain and driver operations.
@@ -108,57 +110,32 @@ pub enum AppError {
 
 impl From<&AppError> for ErrorPayload {
     fn from(err: &AppError) -> Self {
-        match err {
-            AppError::InvalidInput(msg) => Self {
-                code: ErrorCode::InvalidInput,
-                message: msg.clone(),
-                retryable: false,
-            },
-            AppError::NotFound(msg) => Self {
-                code: ErrorCode::NotFound,
-                message: msg.clone(),
-                retryable: false,
-            },
-            AppError::ConnectionFailed(msg) => Self {
-                code: ErrorCode::ConnectionFailed,
-                message: msg.clone(),
-                retryable: true,
-            },
-            AppError::ReadOnlyViolation => Self {
-                code: ErrorCode::ReadOnlyViolation,
-                message: err.to_string(),
-                retryable: false,
-            },
-            AppError::DestructiveConfirmationRequired => Self {
-                code: ErrorCode::DestructiveConfirmationRequired,
-                message: err.to_string(),
-                retryable: false,
-            },
-            AppError::SecretStoreError(msg) => Self {
-                code: ErrorCode::SecretStoreError,
-                message: msg.clone(),
-                retryable: false,
-            },
-            AppError::StorageError(msg) => Self {
-                code: ErrorCode::StorageError,
-                message: msg.clone(),
-                retryable: false,
-            },
-            AppError::QueryTimeout => Self {
-                code: ErrorCode::QueryTimeout,
-                message: err.to_string(),
-                retryable: true,
-            },
-            AppError::QueryCancelled => Self {
-                code: ErrorCode::QueryCancelled,
-                message: err.to_string(),
-                retryable: false,
-            },
-            AppError::Internal => Self {
-                code: ErrorCode::Internal,
-                message: "An unexpected internal error occurred.".to_owned(),
-                retryable: false,
-            },
+        let (code, message, retryable) = match err {
+            AppError::InvalidInput(msg) => (ErrorCode::InvalidInput, msg.clone(), false),
+            AppError::NotFound(msg) => (ErrorCode::NotFound, msg.clone(), false),
+            AppError::ConnectionFailed(msg) => (ErrorCode::ConnectionFailed, msg.clone(), true),
+            AppError::ReadOnlyViolation => (ErrorCode::ReadOnlyViolation, err.to_string(), false),
+            AppError::DestructiveConfirmationRequired => (
+                ErrorCode::DestructiveConfirmationRequired,
+                err.to_string(),
+                false,
+            ),
+            AppError::SecretStoreError(msg) => (ErrorCode::SecretStoreError, msg.clone(), false),
+            AppError::StorageError(msg) => (ErrorCode::StorageError, msg.clone(), false),
+            AppError::QueryTimeout => (ErrorCode::QueryTimeout, err.to_string(), true),
+            AppError::QueryCancelled => (ErrorCode::QueryCancelled, err.to_string(), false),
+            AppError::Internal => (
+                ErrorCode::Internal,
+                "An unexpected internal error occurred.".to_owned(),
+                false,
+            ),
+        };
+        let diagnosis = Some(diagnostics::diagnose_error(code, &message));
+        Self {
+            code,
+            message,
+            retryable,
+            diagnosis,
         }
     }
 }

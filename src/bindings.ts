@@ -10,6 +10,7 @@ export const commands = {
 	saveConnection: (input: ConnectionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionProfile>("save_connection", { input }, options),
 	deleteConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_connection", { id }, options),
 	testConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionTestResult>("test_connection", { id }, options),
+	diagnoseConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionDiagnosticsReport_Serialize>("diagnose_connection", { id }, options),
 	connectSession: (id: string, database: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState>("connect_session", { id, database }, options),
 	disconnectSession: (options?: InvokeOptions) => __TAURI_INVOKE<null>("disconnect_session", undefined, options),
 	getActiveSession: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSafetyState | null>("get_active_session", undefined, options),
@@ -108,6 +109,27 @@ export type ColumnMeta = {
 	dataType: string,
 };
 
+/**  Full multi-step connection doctor report returned by `diagnose_connection`. */
+export type ConnectionDiagnosticsReport = ConnectionDiagnosticsReport_Serialize | ConnectionDiagnosticsReport_Deserialize;
+
+/**  Full multi-step connection doctor report returned by `diagnose_connection`. */
+export type ConnectionDiagnosticsReport_Deserialize = {
+	connectionId: string,
+	ok: boolean,
+	summary: string,
+	totalLatencyMs: number,
+	steps: DiagnosticStepResult_Deserialize[],
+};
+
+/**  Full multi-step connection doctor report returned by `diagnose_connection`. */
+export type ConnectionDiagnosticsReport_Serialize = {
+	connectionId: string,
+	ok: boolean,
+	summary: string,
+	totalLatencyMs: number,
+	steps: DiagnosticStepResult_Serialize[],
+};
+
 /**  Input payload for creating or updating a connection profile. */
 export type ConnectionInput = ConnectionInput_Serialize | ConnectionInput_Deserialize;
 
@@ -198,6 +220,38 @@ export type CreateObjectRequest_Serialize = {
 /**  Supported database engines. */
 export type DatabaseEngine = "postgres" | "mongoDb" | "sqlite";
 
+/**  High-level category for diagnosed errors so the UI can show tailored guidance. */
+export type DiagnosticCategory = "network" | "tls" | "auth" | "notFound" | "syntax" | "permission" | "readOnly" | "timeout" | "config" | "unknown";
+
+/**  Optional 1-click recovery action suggested by the diagnostic engine. */
+export type DiagnosticQuickAction = "retry" | "editConnection" | "runDiagnostics" | "unlockWrites";
+
+/**  Single step result inside `ConnectionDiagnosticsReport`. */
+export type DiagnosticStepResult = DiagnosticStepResult_Serialize | DiagnosticStepResult_Deserialize;
+
+/**  Single step result inside `ConnectionDiagnosticsReport`. */
+export type DiagnosticStepResult_Deserialize = {
+	id: string,
+	label: string,
+	status: DiagnosticStepStatus,
+	latencyMs?: number | null,
+	detail: string,
+	hint?: string | null,
+};
+
+/**  Single step result inside `ConnectionDiagnosticsReport`. */
+export type DiagnosticStepResult_Serialize = {
+	id: string,
+	label: string,
+	status: DiagnosticStepStatus,
+	latencyMs: number | null,
+	detail: string,
+	hint: string | null,
+};
+
+/**  Status of an individual step in the multi-step connection doctor. */
+export type DiagnosticStepStatus = "passed" | "failed" | "warning" | "skipped";
+
 /**  Paginated native document result page (`MongoDB`). */
 export type DocumentPage = {
 	documents: string[],
@@ -222,11 +276,44 @@ export type EnvironmentTag = "dev" | "staging" | "prod";
 /**  Stable machine-readable error codes exposed across the IPC boundary. */
 export type ErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONNECTION_FAILED" | "READ_ONLY_VIOLATION" | "DESTRUCTIVE_CONFIRMATION_REQUIRED" | "SECRET_STORE_ERROR" | "STORAGE_ERROR" | "QUERY_TIMEOUT" | "QUERY_CANCELLED" | "INTERNAL";
 
+/**  Actionable diagnosis attached to an `ErrorPayload`. */
+export type ErrorDiagnosis = ErrorDiagnosis_Serialize | ErrorDiagnosis_Deserialize;
+
+/**  Actionable diagnosis attached to an `ErrorPayload`. */
+export type ErrorDiagnosis_Deserialize = {
+	category: DiagnosticCategory,
+	title: string,
+	cause: string,
+	suggestions: string[],
+	quickAction?: DiagnosticQuickAction | null,
+};
+
+/**  Actionable diagnosis attached to an `ErrorPayload`. */
+export type ErrorDiagnosis_Serialize = {
+	category: DiagnosticCategory,
+	title: string,
+	cause: string,
+	suggestions: string[],
+	quickAction: DiagnosticQuickAction | null,
+};
+
 /**  Serializable error payload sent to the frontend (never contains raw driver errors or secrets). */
-export type ErrorPayload = {
+export type ErrorPayload = ErrorPayload_Serialize | ErrorPayload_Deserialize;
+
+/**  Serializable error payload sent to the frontend (never contains raw driver errors or secrets). */
+export type ErrorPayload_Deserialize = {
 	code: ErrorCode,
 	message: string,
 	retryable: boolean,
+	diagnosis?: ErrorDiagnosis_Deserialize | null,
+};
+
+/**  Serializable error payload sent to the frontend (never contains raw driver errors or secrets). */
+export type ErrorPayload_Serialize = {
+	code: ErrorCode,
+	message: string,
+	retryable: boolean,
+	diagnosis: ErrorDiagnosis_Serialize | null,
 };
 
 /**  Export format for query results. */

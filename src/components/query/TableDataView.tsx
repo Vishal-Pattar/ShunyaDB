@@ -8,6 +8,7 @@ import {
   type SessionSafetyState,
   type TableColumnInfo,
 } from "@/bindings";
+import { ErrorAlert } from "@/components/ErrorAlert";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -17,6 +18,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { UiError } from "@/lib/errors";
 import { formatRelativeTime } from "@/lib/formatTimestamp";
 import { DataGrid } from "./DataGrid";
 import { DocumentList } from "./DocumentList";
@@ -30,8 +32,11 @@ interface TableDataViewProps {
   result: QueryResult | null;
   structure?: TableColumnInfo[];
   lastFetchedAt?: number | null;
-  errorMessage: string | null;
+  errorMessage: UiError | string | null;
   onFetchPage: (page: number) => void;
+  onDiagnose?: () => void;
+  onEditConnection?: () => void;
+  onUnlockWrites?: () => void;
   onViewSchema: () => void;
   onMongoDocumentAction?: (operation: string, queryText: string) => void;
   onInlineSave: (
@@ -52,6 +57,9 @@ export function TableDataView({
   lastFetchedAt,
   errorMessage,
   onFetchPage,
+  onDiagnose,
+  onEditConnection,
+  onUnlockWrites,
   onViewSchema,
   onMongoDocumentAction,
   onInlineSave,
@@ -85,9 +93,14 @@ export function TableDataView({
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden">
       {errorMessage && (
-        <div className="m-3 rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive shrink-0">
-          {errorMessage}
-        </div>
+        <ErrorAlert
+          error={errorMessage}
+          className="m-3 shrink-0"
+          onRetry={() => onFetchPage(page)}
+          onDiagnose={onDiagnose}
+          onEditConnection={onEditConnection}
+          onUnlockWrites={onUnlockWrites}
+        />
       )}
 
       {exportStatus && (

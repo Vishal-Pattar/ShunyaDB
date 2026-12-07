@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::{error::Error, fmt::Write, sync::Arc, time::Instant};
 
 use futures_util::TryStreamExt;
 use rustls::{
@@ -108,6 +108,33 @@ impl ServerCertVerifier for EncryptedOnlyVerifier {
     }
 }
 
+fn format_pg_error(err: &tokio_postgres::Error) -> String {
+    if let Some(db) = err.as_db_error() {
+        let mut out = format!("{} [{}]: {}", db.severity(), db.code().code(), db.message());
+        if let Some(detail) = db.detail() {
+            let _ = write!(out, "\nDETAIL: {detail}");
+        }
+        if let Some(hint) = db.hint() {
+            let _ = write!(out, "\nHINT: {hint}");
+        }
+        if let Some(where_) = db.where_() {
+            let _ = write!(out, "\nWHERE: {where_}");
+        }
+        return out;
+    }
+
+    let mut chain = vec![err.to_string()];
+    let mut current: Option<&(dyn Error + 'static)> = err.source();
+    while let Some(src) = current {
+        let msg = src.to_string();
+        if chain.last() != Some(&msg) {
+            chain.push(msg);
+        }
+        current = src.source();
+    }
+    chain.join(": ")
+}
+
 fn build_tls_connector(ssl_mode: SslMode) -> Result<MakeRustlsConnect, AppError> {
     let config = if ssl_mode == SslMode::VerifyFull {
         ClientConfig::with_platform_verifier()
@@ -121,26 +148,15 @@ fn build_tls_connector(ssl_mode: SslMode) -> Result<MakeRustlsConnect, AppError>
     Ok(MakeRustlsConnect::new(config))
 }
 
-async fn connect_client(
-    profile: &ConnectionProfile,
-    secret: Option<&str>,
-) -> Result<Client, AppError> {
-    let conn_str = build_conn_string(profile, secret);
-    let mut cfg: tokio_postgres::Config = conn_str
-        .parse()
-        .map_err(|e| AppError::InvalidInput(format!("invalid PostgreSQL config: {e}")))?;
-    let effective_db = if profile.database.trim().is_empty() {
-        "postgres"
-    } else {
-        profile.database.trim()
-    };
-    cfg.dbname(effective_db);
+async fn connect_with_db(
+    mut cfg: tokio_postgres::Config,
+    ssl_mode: SslMode,
+    db_name: &str,
+) -> Result<Client, tokio_postgres::Error> {
+    cfg.dbname(db_name);
 
-    if profile.ssl_mode == SslMode::Disable {
-        let (client, connection) = cfg
-            .connect(NoTls)
-            .await
-            .map_err(|e| AppError::ConnectionFailed(format!("PostgreSQL connect failed: {e}")))?;
+    if ssl_mode == SslMode::Disable {
+        let (client, connection) = cfg.connect(NoTls).await?;
         tokio::spawn(async move {
             if let Err(err) = connection.await {
                 tracing::warn!(error = %err, "PostgreSQL connection closed with error");
@@ -149,17 +165,78 @@ async fn connect_client(
         return Ok(client);
     }
 
-    let tls = build_tls_connector(profile.ssl_mode)?;
-    let (client, connection) = cfg
-        .connect(tls)
-        .await
-        .map_err(|e| AppError::ConnectionFailed(format!("PostgreSQL TLS connect failed: {e}")))?;
+    let config = if ssl_mode == SslMode::VerifyFull {
+        ClientConfig::with_platform_verifier().unwrap_or_else(|_| {
+            ClientConfig::builder()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(EncryptedOnlyVerifier))
+                .with_no_client_auth()
+        })
+    } else {
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(EncryptedOnlyVerifier))
+            .with_no_client_auth()
+    };
+    let tls = MakeRustlsConnect::new(config);
+    let (client, connection) = cfg.connect(tls).await?;
     tokio::spawn(async move {
         if let Err(err) = connection.await {
             tracing::warn!(error = %err, "PostgreSQL TLS connection closed with error");
         }
     });
     Ok(client)
+}
+
+async fn connect_client(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+) -> Result<Client, AppError> {
+    let conn_str = build_conn_string(profile, secret);
+    let cfg: tokio_postgres::Config = conn_str
+        .parse()
+        .map_err(|e| AppError::InvalidInput(format!("invalid PostgreSQL config: {e}")))?;
+
+    // Validate platform verifier upfront when VerifyFull is selected.
+    if profile.ssl_mode == SslMode::VerifyFull {
+        let _ = build_tls_connector(profile.ssl_mode)?;
+    }
+
+    let explicit_db = profile.database.trim();
+    if !explicit_db.is_empty() {
+        return connect_with_db(cfg, profile.ssl_mode, explicit_db)
+            .await
+            .map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)));
+    }
+
+    // No default database configured: try "postgres", then fall back to the username database (libpq convention).
+    match connect_with_db(cfg.clone(), profile.ssl_mode, "postgres").await {
+        Ok(client) => Ok(client),
+        Err(first_err) => {
+            let user_db = profile.username.trim();
+            if first_err.as_db_error().is_some()
+                && !user_db.is_empty()
+                && user_db != "postgres"
+                && let Ok(client) = connect_with_db(cfg, profile.ssl_mode, user_db).await
+            {
+                return Ok(client);
+            }
+            let prefix = if first_err.as_db_error().is_some() {
+                format!(
+                    "No default database specified (tried 'postgres'): {}",
+                    format_pg_error(&first_err)
+                )
+            } else if profile.ssl_mode == SslMode::Disable {
+                format!("PostgreSQL connect failed: {}", format_pg_error(&first_err))
+            } else {
+                format!(
+                    "PostgreSQL TLS connect failed: {}",
+                    format_pg_error(&first_err)
+                )
+            };
+            Err(AppError::ConnectionFailed(prefix))
+        }
+    }
 }
 
 /// Lists non-template databases on the configured `PostgreSQL` server.
@@ -181,7 +258,7 @@ pub async fn list_databases(
     let rows = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.query(sql, &[]) => {
-            res.map_err(|e| AppError::ConnectionFailed(format!("database list query failed: {e}")))?
+            res.map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)))?
         }
     };
     Ok(rows.into_iter().map(|r| r.get(0)).collect())
@@ -206,7 +283,7 @@ pub async fn list_schema_items(
 
     let rows = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
-        res = client.query(sql, &[]) => res.map_err(|e| AppError::ConnectionFailed(format!("schema query failed: {e}")))?,
+        res = client.query(sql, &[]) => res.map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)))?,
     };
 
     let items = rows
@@ -275,7 +352,7 @@ pub async fn describe_table(
     let rows = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.query(sql, &params) => {
-            res.map_err(|e| AppError::ConnectionFailed(format!("table structure query failed: {e}")))?
+            res.map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)))?
         }
     };
 
@@ -335,7 +412,7 @@ pub async fn create_table(
     tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.batch_execute(&sql) => {
-            res.map_err(|e| AppError::InvalidInput(format!("create table failed: {e}")))?;
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
         }
     };
     Ok(())
@@ -366,7 +443,7 @@ pub async fn rename_object(
     tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.batch_execute(&sql) => {
-            res.map_err(|e| AppError::InvalidInput(format!("rename failed: {e}")))?;
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
         }
     };
     Ok(())
@@ -395,7 +472,7 @@ pub async fn drop_object(
     tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.batch_execute(&sql) => {
-            res.map_err(|e| AppError::InvalidInput(format!("drop failed: {e}")))?;
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
         }
     };
     Ok(())
@@ -440,7 +517,7 @@ pub async fn alter_table_column(
     tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.batch_execute(&sql) => {
-            res.map_err(|e| AppError::InvalidInput(format!("alter table failed: {e}")))?;
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
         }
     };
     Ok(())
@@ -477,7 +554,7 @@ pub async fn execute_query(
     let stream = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = client.query_raw(sql, params) => {
-            res.map_err(|e| AppError::InvalidInput(format!("PostgreSQL query error: {e}")))?
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?
         }
     };
 
@@ -494,7 +571,7 @@ pub async fn execute_query(
         let next = tokio::select! {
             () = cancel.cancelled() => return Err(AppError::QueryCancelled),
             item = stream.try_next() => {
-                item.map_err(|e| AppError::InvalidInput(format!("PostgreSQL stream error: {e}")))?
+                item.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?
             }
         };
 
@@ -622,7 +699,7 @@ pub async fn update_cell(
     let affected = client
         .execute(&sql, &[&req.new_value, &req.pk_value])
         .await
-        .map_err(|e| AppError::InvalidInput(format!("PostgreSQL update failed: {e}")))?;
+        .map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
 
     if affected == 0 {
         return Err(AppError::NotFound(

@@ -17,9 +17,9 @@ fn parse_extended_document(raw: &str, label: &str) -> Result<Document, AppError>
         return Ok(Document::new());
     }
     let value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|_| AppError::InvalidInput(format!("invalid {label} JSON")))?;
+        .map_err(|e| AppError::InvalidInput(format!("invalid {label} JSON: {e}")))?;
     match Bson::try_from(value)
-        .map_err(|_| AppError::InvalidInput(format!("invalid {label} Extended JSON")))?
+        .map_err(|e| AppError::InvalidInput(format!("invalid {label} Extended JSON: {e}")))?
     {
         Bson::Document(doc) => Ok(doc),
         _ => Err(AppError::InvalidInput(format!(
@@ -30,7 +30,7 @@ fn parse_extended_document(raw: &str, label: &str) -> Result<Document, AppError>
 
 fn parse_replace_payload(raw: &str) -> Result<(Document, Document), AppError> {
     let payload: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|_| AppError::InvalidInput("invalid replaceOne JSON payload".to_owned()))?;
+        .map_err(|e| AppError::InvalidInput(format!("invalid replaceOne JSON payload: {e}")))?;
     let filter = payload
         .get("filter")
         .cloned()
@@ -357,7 +357,7 @@ pub async fn execute_operation(
             let res = tokio::select! {
                 () = cancel.cancelled() => return Err(AppError::QueryCancelled),
                 result = coll.insert_one(doc) => {
-                    result.map_err(|_| AppError::InvalidInput("MongoDB insertOne failed".to_owned()))?
+                    result.map_err(|e| AppError::InvalidInput(format!("MongoDB insertOne failed: {e}")))?
                 }
             };
             format!(
@@ -369,7 +369,7 @@ pub async fn execute_operation(
             let res = tokio::select! {
                 () = cancel.cancelled() => return Err(AppError::QueryCancelled),
                 result = coll.delete_one(doc) => {
-                    result.map_err(|_| AppError::InvalidInput("MongoDB deleteOne failed".to_owned()))?
+                    result.map_err(|e| AppError::InvalidInput(format!("MongoDB deleteOne failed: {e}")))?
                 }
             };
             format!("{{\"deletedCount\": {}}}", res.deleted_count)
@@ -378,7 +378,7 @@ pub async fn execute_operation(
             let res = coll
                 .delete_many(doc)
                 .await
-                .map_err(|_| AppError::InvalidInput("MongoDB deleteMany failed".to_owned()))?;
+                .map_err(|e| AppError::InvalidInput(format!("MongoDB deleteMany failed: {e}")))?;
             format!("{{\"deletedCount\": {}}}", res.deleted_count)
         }
         "replaceone" => {
@@ -388,7 +388,7 @@ pub async fn execute_operation(
             let res = tokio::select! {
                 () = cancel.cancelled() => return Err(AppError::QueryCancelled),
                 result = coll.replace_one(doc, replacement) => {
-                    result.map_err(|_| AppError::InvalidInput("MongoDB replaceOne failed".to_owned()))?
+                    result.map_err(|e| AppError::InvalidInput(format!("MongoDB replaceOne failed: {e}")))?
                 }
             };
             format!(

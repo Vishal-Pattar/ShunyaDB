@@ -1,6 +1,7 @@
 import { Pencil, Plus, RefreshCw, Table2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { CreateColumnDef, TableColumnInfo } from "@/bindings";
+import { ErrorAlert } from "@/components/ErrorAlert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,6 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toUiError, type UiError } from "@/lib/errors";
 
 interface TableStructureViewProps {
   title: string;
@@ -39,9 +41,12 @@ interface TableStructureViewProps {
   isReadOnly?: boolean;
   columns: TableColumnInfo[];
   isLoading: boolean;
-  errorMessage: string | null;
+  errorMessage: UiError | string | null;
   onRefresh: () => void;
   onOpenData: () => void;
+  onDiagnose?: () => void;
+  onEditConnection?: () => void;
+  onUnlockWrites?: () => void;
   onAddColumn?: (column: CreateColumnDef) => Promise<void>;
   onRenameColumn?: (oldName: string, newName: string) => Promise<void>;
   onDropColumn?: (name: string) => Promise<void>;
@@ -56,6 +61,9 @@ export function TableStructureView({
   errorMessage,
   onRefresh,
   onOpenData,
+  onDiagnose,
+  onEditConnection,
+  onUnlockWrites,
   onAddColumn,
   onRenameColumn,
   onDropColumn,
@@ -68,7 +76,7 @@ export function TableStructureView({
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<UiError | null>(null);
   const [pending, setPending] = useState(false);
 
   const handleAdd = async () => {
@@ -87,7 +95,7 @@ export function TableStructureView({
       setColType("TEXT");
       setColNullable(true);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not add column");
+      setActionError(toUiError(err));
     } finally {
       setPending(false);
     }
@@ -101,7 +109,7 @@ export function TableStructureView({
       await onRenameColumn(renameTarget, renameValue.trim());
       setRenameTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not rename column");
+      setActionError(toUiError(err));
     } finally {
       setPending(false);
     }
@@ -115,7 +123,7 @@ export function TableStructureView({
       await onDropColumn(dropTarget);
       setDropTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not drop column");
+      setActionError(toUiError(err));
     } finally {
       setPending(false);
     }
@@ -124,9 +132,15 @@ export function TableStructureView({
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden bg-background">
       {(errorMessage || actionError) && (
-        <div className="m-3 rounded-md border border-destructive/50 bg-destructive/10 p-2.5 text-xs text-destructive shrink-0">
-          {errorMessage ?? actionError}
-        </div>
+        <ErrorAlert
+          error={errorMessage ?? actionError}
+          className="m-3 shrink-0"
+          onRetry={onRefresh}
+          onDiagnose={onDiagnose}
+          onEditConnection={onEditConnection}
+          onUnlockWrites={onUnlockWrites}
+          onDismiss={actionError ? () => setActionError(null) : undefined}
+        />
       )}
 
       {isLoading ? (
