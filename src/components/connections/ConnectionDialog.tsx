@@ -59,6 +59,7 @@ export function ConnectionDialog({
   const [username, setUsername] = useState("");
   const [environment, setEnvironment] = useState<EnvironmentTag>("dev");
   const [sslMode, setSslMode] = useState<SslMode>("prefer");
+  const [readOnlyDefault, setReadOnlyDefault] = useState(false);
   const [secret, setSecret] = useState("");
   const [importUrl, setImportUrl] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -76,6 +77,7 @@ export function ConnectionDialog({
       setUsername(editing.username);
       setEnvironment(editing.environment);
       setSslMode(editing.sslMode);
+      setReadOnlyDefault(editing.readOnlyDefault || editing.environment === "prod");
       setSecret("");
     } else {
       setName("");
@@ -86,6 +88,7 @@ export function ConnectionDialog({
       setUsername("");
       setEnvironment("dev");
       setSslMode("prefer");
+      setReadOnlyDefault(false);
       setSecret("");
     }
   }, [open, editing]);
@@ -129,6 +132,7 @@ export function ConnectionDialog({
       username: isSqlite ? "" : username,
       environment,
       sslMode: isSqlite ? "disable" : sslMode,
+      readOnlyDefault: environment === "prod" ? true : readOnlyDefault,
       secret: secret.length > 0 ? secret : null,
     });
   };
@@ -299,7 +303,11 @@ export function ConnectionDialog({
                   <Label htmlFor="conn-environment">Environment</Label>
                   <Select
                     value={environment}
-                    onValueChange={(v) => setEnvironment(v as EnvironmentTag)}
+                    onValueChange={(v) => {
+                      const nextEnv = v as EnvironmentTag;
+                      setEnvironment(nextEnv);
+                      if (nextEnv === "prod") setReadOnlyDefault(true);
+                    }}
                   >
                     <SelectTrigger id="conn-environment" className="w-full">
                       <SelectValue />
@@ -312,6 +320,24 @@ export function ConnectionDialog({
                   </Select>
                 </div>
                 <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="conn-access-mode">
+                    Access mode <span className="text-destructive">*</span>
+                  </Label>
+                  <Select
+                    value={environment === "prod" || readOnlyDefault ? "readOnly" : "full"}
+                    disabled={environment === "prod"}
+                    onValueChange={(v) => setReadOnlyDefault(v === "readOnly")}
+                  >
+                    <SelectTrigger id="conn-access-mode" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="readOnly">Read-only (Safe)</SelectItem>
+                      <SelectItem value="full">Full privileges (Read &amp; Write)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
                   <Label htmlFor="conn-ssl">SSL / TLS mode</Label>
                   <Select value={sslMode} onValueChange={(v) => setSslMode(v as SslMode)}>
                     <SelectTrigger id="conn-ssl" className="w-full">
@@ -330,21 +356,45 @@ export function ConnectionDialog({
           )}
 
           {isSqlite && (
-            <section className="flex flex-col gap-1.5">
-              <Label htmlFor="conn-environment">Environment</Label>
-              <Select
-                value={environment}
-                onValueChange={(v) => setEnvironment(v as EnvironmentTag)}
-              >
-                <SelectTrigger id="conn-environment" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="dev">Development</SelectItem>
-                  <SelectItem value="staging">Staging</SelectItem>
-                  <SelectItem value="prod">Production (read-only)</SelectItem>
-                </SelectContent>
-              </Select>
+            <section className="grid gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="conn-environment">Environment</Label>
+                <Select
+                  value={environment}
+                  onValueChange={(v) => {
+                    const nextEnv = v as EnvironmentTag;
+                    setEnvironment(nextEnv);
+                    if (nextEnv === "prod") setReadOnlyDefault(true);
+                  }}
+                >
+                  <SelectTrigger id="conn-environment" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="dev">Development</SelectItem>
+                    <SelectItem value="staging">Staging</SelectItem>
+                    <SelectItem value="prod">Production (read-only)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="conn-access-mode-sqlite">
+                  Access mode <span className="text-destructive">*</span>
+                </Label>
+                <Select
+                  value={environment === "prod" || readOnlyDefault ? "readOnly" : "full"}
+                  disabled={environment === "prod"}
+                  onValueChange={(v) => setReadOnlyDefault(v === "readOnly")}
+                >
+                  <SelectTrigger id="conn-access-mode-sqlite" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="readOnly">Read-only (Safe)</SelectItem>
+                    <SelectItem value="full">Full privileges (Read &amp; Write)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </section>
           )}
 

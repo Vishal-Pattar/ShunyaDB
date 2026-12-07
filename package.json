@@ -1,7 +1,7 @@
 {
   "name": "shunyadb",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, lightweight Windows desktop client for PostgreSQL, MongoDB, and SQLite built with Tauri 2, Rust, React, and shadcn/ui.",
   "license": "MIT",
   "repository": {

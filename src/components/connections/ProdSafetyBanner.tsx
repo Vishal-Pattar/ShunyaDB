@@ -29,19 +29,32 @@ export function ProdSafetyBanner({
 }: ProdSafetyBannerProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  if (session.environment === "prod") {
+  if (session.environment === "prod" || session.isReadOnly) {
+    const isProd = session.environment === "prod";
     return (
       <>
         <div
           role="status"
-          className="border-b-2 border-destructive/60 bg-destructive/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm shrink-0"
+          className={`border-b-2 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm shrink-0 ${
+            isProd
+              ? "border-destructive/60 bg-destructive/15"
+              : "border-amber-500/50 bg-amber-500/10"
+          }`}
         >
-          <div className="flex items-center gap-2 text-destructive font-medium">
+          <div
+            className={`flex items-center gap-2 font-medium ${
+              isProd ? "text-destructive" : "text-amber-600 dark:text-amber-400"
+            }`}
+          >
             <ShieldAlert className="size-5 shrink-0" />
             <span>
-              PRODUCTION: <span className="font-mono">{session.connectionName}</span>
+              {isProd ? "PRODUCTION" : "READ-ONLY"}:{" "}
+              <span className="font-mono">{session.connectionName}</span>
             </span>
-            <Badge variant="destructive" className="font-mono uppercase text-xs px-2 py-1">
+            <Badge
+              variant={isProd ? "destructive" : "outline"}
+              className="font-mono uppercase text-xs px-2 py-1"
+            >
               {session.isReadOnly ? "Read-Only Enforced" : "Writes Unlocked (Session)"}
             </Badge>
           </div>
@@ -77,7 +90,7 @@ export function ProdSafetyBanner({
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle className="text-destructive">
-                Unlock Production Writes?
+                Unlock {isProd ? "Production" : "Session"} Writes?
               </AlertDialogTitle>
               <AlertDialogDescription>
                 You are about to allow write statements on{" "}

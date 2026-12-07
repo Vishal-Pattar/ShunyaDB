@@ -16,6 +16,7 @@ use shunyadb_core::{
         AlterColumnAction, AlterTableColumnRequest, CellUpdateRequest, CellValue,
         CreateObjectRequest, DropObjectRequest, ExportFormat, QueryHistoryItem, QueryRequest,
         QueryResult, RenameObjectRequest, SaveQueryInput, SavedQuery, SchemaItem, TableColumnInfo,
+        TruncateObjectsRequest, TruncateTableDependencies, TruncateTarget,
     },
     safety::{
         SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo, classify_sql,
@@ -1469,6 +1470,121 @@ async fn drop_schema_object(
 
 #[tauri::command]
 #[specta::specta]
+async fn inspect_truncate_dependencies(
+    state: State<'_, AppState>,
+    connection_id: String,
+    targets: Vec<TruncateTarget>,
+) -> Result<Vec<TruncateTableDependencies>, ErrorPayload> {
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
+
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                spawn_blocking(move || {
+                    sqlite_driver::inspect_truncate_dependencies(&db_path, &targets)
+                })
+                .await
+                .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::inspect_truncate_dependencies(
+                    &profile,
+                    secret.as_deref(),
+                    &targets,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => Ok(Vec::new()),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(deps)) => Ok(deps),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn truncate_schema_objects(
+    state: State<'_, AppState>,
+    request: TruncateObjectsRequest,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) = authorize_schema_mutation(
+        &state,
+        &request.connection_id,
+        StatementKind::Destructive,
+        request.destructive_confirmed,
+    )
+    .await?;
+
+    let cancel = CancellationToken::new();
+    let target_summary = request
+        .targets
+        .iter()
+        .map(|t| format!("{}.{}", t.schema, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let res = tokio::time::timeout(Duration::from_secs(30), async {
+        match profile.engine {
+            DatabaseEngine::Sqlite => {
+                let db_path = PathBuf::from(profile.database.trim());
+                let targets = request.targets.clone();
+                spawn_blocking(move || sqlite_driver::truncate_tables(&db_path, &targets))
+                    .await
+                    .map_err(|_| AppError::Internal)?
+            }
+            DatabaseEngine::Postgres => {
+                shunyadb_driver_postgres::truncate_tables(
+                    &profile,
+                    secret.as_deref(),
+                    &request.targets,
+                    request.cascade,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::MongoDb => {
+                shunyadb_driver_mongo::truncate_collections(
+                    &profile,
+                    secret.as_deref(),
+                    &request.targets,
+                    cancel,
+                )
+                .await
+            }
+        }
+    })
+    .await;
+
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    let mode = if request.cascade { " CASCADE" } else { "" };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Destructive,
+        &format!("TRUNCATE {target_summary}{mode}"),
+        status,
+    )
+    .await;
+
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn alter_table_column(
     state: State<'_, AppState>,
     request: AlterTableColumnRequest,
@@ -1582,6 +1698,8 @@ fn build_specta() -> Builder<tauri::Wry> {
         create_schema_object,
         rename_schema_object,
         drop_schema_object,
+        inspect_truncate_dependencies,
+        truncate_schema_objects,
         alter_table_column,
         execute_query,
         cancel_query,

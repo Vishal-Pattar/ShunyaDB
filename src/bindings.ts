@@ -23,6 +23,8 @@ export const commands = {
 	createSchemaObject: (request: CreateObjectRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_schema_object", { request }, options),
 	renameSchemaObject: (request: RenameObjectRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_schema_object", { request }, options),
 	dropSchemaObject: (request: DropObjectRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("drop_schema_object", { request }, options),
+	inspectTruncateDependencies: (connectionId: string, targets: TruncateTarget[], options?: InvokeOptions) => __TAURI_INVOKE<TruncateTableDependencies[]>("inspect_truncate_dependencies", { connectionId, targets }, options),
+	truncateSchemaObjects: (request: TruncateObjectsRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("truncate_schema_objects", { request }, options),
 	alterTableColumn: (request: AlterTableColumnRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("alter_table_column", { request }, options),
 	executeQuery: (request: QueryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueryResult>("execute_query", { request }, options),
 	cancelQuery: (queryId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_query", { queryId }, options),
@@ -144,6 +146,7 @@ export type ConnectionInput_Deserialize = {
 	username: string,
 	environment: EnvironmentTag,
 	sslMode: SslMode,
+	readOnlyDefault?: boolean,
 	/**  Optional password or connection URI; stored only in Windows Credential Manager. */
 	secret?: string | null,
 };
@@ -159,6 +162,7 @@ export type ConnectionInput_Serialize = {
 	username: string,
 	environment: EnvironmentTag,
 	sslMode: SslMode,
+	readOnlyDefault: boolean,
 	/**  Optional password or connection URI; stored only in Windows Credential Manager. */
 	secret: string | null,
 };
@@ -496,4 +500,25 @@ export type TableColumnInfo_Serialize = {
 	defaultValue: string | null,
 	isPrimaryKey: boolean,
 	isForeignKey: boolean,
+};
+
+/**  Request to truncate one or more tables/collections. */
+export type TruncateObjectsRequest = {
+	connectionId: string,
+	targets: TruncateTarget[],
+	cascade: boolean,
+	destructiveConfirmed: boolean,
+};
+
+/**  Foreign-key dependency warning for a table queued for truncation. */
+export type TruncateTableDependencies = {
+	schema: string,
+	name: string,
+	referencedBy: string[],
+};
+
+/**  Target table or collection to truncate. */
+export type TruncateTarget = {
+	schema: string,
+	name: string,
 };

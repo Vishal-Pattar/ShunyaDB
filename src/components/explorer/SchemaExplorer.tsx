@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns3,
+  Eraser,
   Eye,
   Folder,
   FolderOpen,
@@ -42,6 +43,8 @@ interface SchemaExplorerProps {
   onCreateObject: () => void;
   onRenameObject: (item: SchemaItem) => void;
   onDropObject: (item: SchemaItem) => void;
+  onTruncateObject: (item: SchemaItem) => void;
+  onTruncateDatabase: () => void;
 }
 
 export function SchemaExplorer({
@@ -58,6 +61,8 @@ export function SchemaExplorer({
   onCreateObject,
   onRenameObject,
   onDropObject,
+  onTruncateObject,
+  onTruncateDatabase,
 }: SchemaExplorerProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState("");
@@ -159,6 +164,23 @@ export function SchemaExplorer({
               size="icon"
               variant="ghost"
               className="size-9 shrink-0"
+              aria-label={`Truncate ${objectType}`}
+              disabled={isReadOnly || items.every((i) => i.kind === "view")}
+              onClick={onTruncateDatabase}
+            >
+              <Eraser className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>
+            {isReadOnly ? "Read-only session" : `Truncate ${objectType}`}
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="size-9 shrink-0"
               aria-label="Refresh schema"
               onClick={onRefresh}
               disabled={isLoading}
@@ -229,7 +251,11 @@ export function SchemaExplorer({
                       ) : (
                         <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
-                      <FolderIcon className="size-4 shrink-0 text-amber-500" />
+                      <FolderIcon
+                        className={`size-4 shrink-0 text-amber-500 ${
+                          node.expanded ? "fill-amber-500/35" : "fill-amber-500"
+                        }`}
+                      />
                       <span className="truncate font-medium">{node.schema}</span>
                     </span>
                     <span className="text-[11px] text-muted-foreground shrink-0">{node.count}</span>
@@ -258,14 +284,20 @@ export function SchemaExplorer({
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`group flex items-center justify-between gap-1 rounded-md pr-2 text-sm font-mono transition-colors ${
-                    indented ? "pl-6" : "pl-2"
+                  className={`group relative flex items-center justify-between gap-1 rounded-md pr-2 text-sm font-mono transition-colors ${
+                    indented ? "pl-7" : "pl-2"
                   } ${
                     isSelected
                       ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
                       : "text-sidebar-foreground hover:bg-sidebar-accent/70"
                   }`}
                 >
+                  {indented && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-3.5 top-0 bottom-0 w-px bg-border/70"
+                    />
+                  )}
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -318,6 +350,15 @@ export function SchemaExplorer({
                           <Pencil className="size-3.5" />
                           Rename
                         </DropdownMenuItem>
+                        {item.kind !== "view" && (
+                          <DropdownMenuItem
+                            disabled={isReadOnly}
+                            onClick={() => onTruncateObject(item)}
+                          >
+                            <Eraser className="size-3.5" />
+                            Truncate
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem
                           variant="destructive"
                           disabled={isReadOnly}

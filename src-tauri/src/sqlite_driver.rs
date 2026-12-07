@@ -1,11 +1,12 @@
-use std::{path::Path, time::Instant};
+use std::{fmt::Write, path::Path, time::Instant};
 
 use rusqlite::{Connection, params, types::ValueRef};
 use shunyadb_core::{
     AppError,
     query::{
         AlterColumnAction, CellUpdateRequest, CellValue, ColumnMeta, CreateColumnDef, RowPage,
-        SchemaItem, SchemaItemKind, TableColumnInfo, validate_sql_identifier, validate_sql_type,
+        SchemaItem, SchemaItemKind, TableColumnInfo, TruncateTableDependencies, TruncateTarget,
+        validate_sql_identifier, validate_sql_type,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -197,6 +198,92 @@ pub fn alter_table_column(
         .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
     conn.execute_batch(&sql)
         .map_err(|e| AppError::InvalidInput(format!("SQLite alter table failed: {e}")))?;
+    Ok(())
+}
+
+/// Inspects foreign-key dependents for the given `SQLite` tables.
+pub fn inspect_truncate_dependencies(
+    db_path: &Path,
+    targets: &[TruncateTarget],
+) -> Result<Vec<TruncateTableDependencies>, AppError> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut target_names = std::collections::HashSet::with_capacity(targets.len());
+    for t in targets {
+        target_names.insert(validate_sql_identifier(&t.name)?.to_owned());
+    }
+
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite schema query failed: {e}")))?;
+    let all_tables: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite schema read failed: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite row failed: {e}")))?;
+
+    let mut deps_map: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for child in all_tables {
+        if target_names.contains(&child) {
+            continue;
+        }
+        let Ok(valid_child) = validate_sql_identifier(&child) else {
+            continue;
+        };
+        let pragma = format!("PRAGMA foreign_key_list(\"{valid_child}\")");
+        let mut fk_stmt = conn
+            .prepare(&pragma)
+            .map_err(|e| AppError::ConnectionFailed(format!("SQLite FK pragma failed: {e}")))?;
+        let parents: Vec<String> = fk_stmt
+            .query_map([], |row| row.get::<_, String>(2))
+            .map_err(|e| AppError::ConnectionFailed(format!("SQLite FK read failed: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::ConnectionFailed(format!("SQLite FK row failed: {e}")))?;
+        for parent in parents {
+            if target_names.contains(&parent) {
+                let entry = deps_map.entry(parent).or_default();
+                if !entry.contains(&child) {
+                    entry.push(child.clone());
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for t in targets {
+        if let Some(mut referenced_by) = deps_map.remove(t.name.trim()) {
+            referenced_by.sort();
+            out.push(TruncateTableDependencies {
+                schema: t.schema.clone(),
+                name: t.name.clone(),
+                referenced_by,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Truncates `SQLite` tables (`DELETE FROM ...` inside a transaction).
+pub fn truncate_tables(db_path: &Path, targets: &[TruncateTarget]) -> Result<(), AppError> {
+    if targets.is_empty() {
+        return Err(AppError::InvalidInput(
+            "select at least one table to truncate".to_owned(),
+        ));
+    }
+    let mut sql = String::from("BEGIN;\n");
+    for t in targets {
+        let table = validate_sql_identifier(&t.name)?;
+        let _ = writeln!(sql, "DELETE FROM \"{table}\";");
+    }
+    sql.push_str("COMMIT;");
+    let conn = Connection::open(db_path)
+        .map_err(|e| AppError::ConnectionFailed(format!("SQLite open failed: {e}")))?;
+    conn.execute_batch(&sql)
+        .map_err(|e| AppError::InvalidInput(format!("SQLite truncate failed: {e}")))?;
     Ok(())
 }
 

@@ -76,6 +76,7 @@ export function TableStructureView({
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [dropConfirmText, setDropConfirmText] = useState("");
   const [actionError, setActionError] = useState<UiError | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -393,7 +394,15 @@ export function TableStructureView({
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={Boolean(dropTarget)} onOpenChange={(open) => !open && setDropTarget(null)}>
+      <AlertDialog
+        open={Boolean(dropTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDropTarget(null);
+            setDropConfirmText("");
+          }
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Drop column &ldquo;{dropTarget}&rdquo;?</AlertDialogTitle>
@@ -401,9 +410,26 @@ export function TableStructureView({
               This permanently removes the column and all its data from {title}.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="drop-col-confirm" className="text-xs">
+              Type <span className="font-mono font-semibold">{dropTarget}</span> to confirm{" "}
+              <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="drop-col-confirm"
+              value={dropConfirmText}
+              onChange={(e) => setDropConfirmText(e.target.value)}
+              placeholder={dropTarget ?? ""}
+              className="h-8 font-mono text-xs"
+            />
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void handleDrop()}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={pending || dropConfirmText.trim() !== (dropTarget ?? "")}
+              onClick={() => void handleDrop()}
+            >
               Drop column
             </AlertDialogAction>
           </AlertDialogFooter>

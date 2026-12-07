@@ -5,7 +5,7 @@
   <p>Built with Tauri 2 (Rust), React, TypeScript, Tailwind CSS, and shadcn/ui.</p>
 
   <p>
-    <a href="https://github.com/Vishal-Pattar/ShunyaDB/releases"><img src="https://img.shields.io/badge/version-0.1.0-f59e0b" alt="Version 0.1.0" /></a>
+    <a href="https://github.com/Vishal-Pattar/ShunyaDB/releases"><img src="https://img.shields.io/badge/version-0.2.0-f59e0b" alt="Version 0.2.0" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078D6" alt="Windows" />
     <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" />
   </p>

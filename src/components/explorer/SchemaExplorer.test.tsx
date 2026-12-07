@@ -39,6 +39,8 @@ describe("SchemaExplorer", () => {
           onCreateObject={vi.fn()}
           onRenameObject={vi.fn()}
           onDropObject={vi.fn()}
+          onTruncateObject={vi.fn()}
+          onTruncateDatabase={vi.fn()}
         />
       </TooltipProvider>,
     );

@@ -26,9 +26,9 @@ import {
   type SchemaItem,
   type SessionSafetyState,
 } from "@/bindings";
+import { EngineBadge } from "@/components/EngineBadge";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { SchemaExplorer } from "@/components/explorer/SchemaExplorer";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -48,21 +48,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { UiError } from "@/lib/errors";
 import { formatConnectionUrl } from "@/lib/parseConnectionUrl";
-
-const ENGINE_BADGE = {
-  mongoDb: {
-    label: "MongoDB",
-    className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
-  },
-  postgres: {
-    label: "PostgreSQL",
-    className: "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-400",
-  },
-  sqlite: {
-    label: "SQLite",
-    className: "border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-400",
-  },
-} as const;
 
 const DB_COLOR_OPTIONS = [
   { label: "Emerald", value: "bg-emerald-500" },
@@ -158,6 +143,8 @@ interface ConnectionSidebarProps {
   onCreateSchemaObject: () => void;
   onRenameSchemaObject: (item: SchemaItem) => void;
   onDropSchemaObject: (item: SchemaItem) => void;
+  onTruncateSchemaObject: (item: SchemaItem) => void;
+  onTruncateDatabase: () => void;
   onOpenCommands: () => void;
   onToggleTheme: () => void;
   onToggleAuditLog: () => void;
@@ -195,6 +182,8 @@ export function ConnectionSidebar({
   onCreateSchemaObject,
   onRenameSchemaObject,
   onDropSchemaObject,
+  onTruncateSchemaObject,
+  onTruncateDatabase,
   onOpenCommands,
   onToggleTheme,
   onToggleAuditLog,
@@ -378,12 +367,7 @@ export function ConnectionSidebar({
                             <span title={endpoint} className="text-sm font-medium truncate">
                               {conn.name}
                             </span>
-                            <Badge
-                              variant="outline"
-                              className={`h-4 px-1.5 text-[10px] shrink-0 ${ENGINE_BADGE[conn.engine].className}`}
-                            >
-                              {ENGINE_BADGE[conn.engine].label}
-                            </Badge>
+                            <EngineBadge engine={conn.engine} />
                           </div>
 
                           <DropdownMenu>
@@ -525,6 +509,8 @@ export function ConnectionSidebar({
             onCreateObject={onCreateSchemaObject}
             onRenameObject={onRenameSchemaObject}
             onDropObject={onDropSchemaObject}
+            onTruncateObject={onTruncateSchemaObject}
+            onTruncateDatabase={onTruncateDatabase}
           />
         ) : (
           <p className="text-sm text-muted-foreground">Choose a database to browse its objects.</p>

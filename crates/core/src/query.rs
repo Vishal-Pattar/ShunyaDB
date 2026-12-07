@@ -260,3 +260,30 @@ pub struct AlterTableColumnRequest {
     pub table: String,
     pub operation: AlterColumnAction,
 }
+
+/// Target table or collection to truncate.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TruncateTarget {
+    pub schema: String,
+    pub name: String,
+}
+
+/// Foreign-key dependency warning for a table queued for truncation.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TruncateTableDependencies {
+    pub schema: String,
+    pub name: String,
+    pub referenced_by: Vec<String>,
+}
+
+/// Request to truncate one or more tables/collections.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TruncateObjectsRequest {
+    pub connection_id: String,
+    pub targets: Vec<TruncateTarget>,
+    pub cascade: bool,
+    pub destructive_confirmed: bool,
+}

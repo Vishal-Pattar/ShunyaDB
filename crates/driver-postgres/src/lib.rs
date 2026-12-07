@@ -12,7 +12,8 @@ use shunyadb_core::{
     connections::{ConnectionProfile, SslMode},
     query::{
         AlterColumnAction, CellUpdateRequest, CellValue, ColumnMeta, CreateColumnDef, RowPage,
-        SchemaItem, SchemaItemKind, TableColumnInfo, validate_sql_identifier, validate_sql_type,
+        SchemaItem, SchemaItemKind, TableColumnInfo, TruncateTableDependencies, TruncateTarget,
+        validate_sql_identifier, validate_sql_type,
     },
 };
 use tokio_postgres::{Client, NoTls, Row, types::Type};
@@ -478,7 +479,109 @@ pub async fn drop_object(
     Ok(())
 }
 
-/// Alters columns on a `PostgreSQL` table (add, rename, or drop column).
+/// Inspects foreign-key dependents for the given `PostgreSQL` tables.
+pub async fn inspect_truncate_dependencies(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    targets: &[TruncateTarget],
+    cancel: CancellationToken,
+) -> Result<Vec<TruncateTableDependencies>, AppError> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut validated = Vec::with_capacity(targets.len());
+    let mut target_set = std::collections::HashSet::with_capacity(targets.len());
+    for t in targets {
+        let s = validate_sql_identifier(&t.schema)?;
+        let n = validate_sql_identifier(&t.name)?;
+        target_set.insert(format!("{s}.{n}"));
+        validated.push((s.to_owned(), n.to_owned()));
+    }
+
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let sql = "SELECT pn_target.nspname, pc_target.relname, pn_child.nspname, pc_child.relname
+               FROM pg_constraint c
+               JOIN pg_class pc_target ON pc_target.oid = c.confrelid
+               JOIN pg_namespace pn_target ON pn_target.oid = pc_target.relnamespace
+               JOIN pg_class pc_child ON pc_child.oid = c.conrelid
+               JOIN pg_namespace pn_child ON pn_child.oid = pc_child.relnamespace
+               WHERE c.contype = 'f'";
+    let rows = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.query(sql, &[]) => {
+            res.map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)))?
+        }
+    };
+
+    let mut deps_map: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let t_schema: String = row.get(0);
+        let t_name: String = row.get(1);
+        let c_schema: String = row.get(2);
+        let c_name: String = row.get(3);
+        let target_key = format!("{t_schema}.{t_name}");
+        let child_key = format!("{c_schema}.{c_name}");
+        if target_set.contains(&target_key) && !target_set.contains(&child_key) {
+            let entry = deps_map.entry(target_key).or_default();
+            if !entry.contains(&child_key) {
+                entry.push(child_key);
+            }
+        }
+    }
+
+    let out = validated
+        .into_iter()
+        .filter_map(|(schema, name)| {
+            let key = format!("{schema}.{name}");
+            let mut referenced_by = deps_map.remove(&key)?;
+            referenced_by.sort();
+            Some(TruncateTableDependencies {
+                schema,
+                name,
+                referenced_by,
+            })
+        })
+        .collect();
+    Ok(out)
+}
+
+/// Truncates one or more `PostgreSQL` tables (`TRUNCATE TABLE ... [CASCADE|RESTRICT]`).
+pub async fn truncate_tables(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    targets: &[TruncateTarget],
+    cascade: bool,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    if targets.is_empty() {
+        return Err(AppError::InvalidInput(
+            "select at least one table to truncate".to_owned(),
+        ));
+    }
+    let mut quoted = Vec::with_capacity(targets.len());
+    for t in targets {
+        let s = validate_sql_identifier(&t.schema)?;
+        let n = validate_sql_identifier(&t.name)?;
+        quoted.push(format!("\"{s}\".\"{n}\""));
+    }
+    let mode = if cascade { "CASCADE" } else { "RESTRICT" };
+    let sql = format!("TRUNCATE TABLE {} {mode}", quoted.join(", "));
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = client.batch_execute(&sql) => {
+            res.map_err(|e| AppError::InvalidInput(format_pg_error(&e)))?;
+        }
+    };
+    Ok(())
+}
 pub async fn alter_table_column(
     profile: &ConnectionProfile,
     secret: Option<&str>,

@@ -100,6 +100,8 @@ pub struct ConnectionInput {
     pub username: String,
     pub environment: EnvironmentTag,
     pub ssl_mode: SslMode,
+    #[serde(default)]
+    pub read_only_default: bool,
     /// Optional password or connection URI; stored only in Windows Credential Manager.
     pub secret: Option<String>,
 }

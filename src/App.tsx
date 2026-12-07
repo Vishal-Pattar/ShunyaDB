@@ -31,6 +31,7 @@ import { ConnectionDiagnosticsDialog } from "@/components/connections/Connection
 import { ConnectionDialog } from "@/components/connections/ConnectionDialog";
 import { ConnectionSidebar } from "@/components/connections/ConnectionSidebar";
 import { ProdSafetyBanner } from "@/components/connections/ProdSafetyBanner";
+import { TruncateObjectsDialog } from "@/components/explorer/TruncateObjectsDialog";
 import { DestructiveConfirmDialog } from "@/components/query/DestructiveConfirmDialog";
 import { QueryWorkbench } from "@/components/query/QueryWorkbench";
 import { TableDataView } from "@/components/query/TableDataView";
@@ -69,7 +70,7 @@ import {
 } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatError, toUiError, type UiError } from "@/lib/errors";
-import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, useSessionUiStore } from "@/stores/sessionStore";
+import { SIDEBAR_MIN_WIDTH, useSessionUiStore } from "@/stores/sessionStore";
 
 interface TableTab {
   id: string;
@@ -168,7 +169,7 @@ export default function App() {
     defaultTimeoutMs,
     timezone,
     dbColors,
-    sidebarWidth,
+    sidebarPercent,
     toggleDark,
     setDark,
     setTablePageSize,
@@ -176,7 +177,7 @@ export default function App() {
     setDefaultTimeoutMs,
     setTimezone,
     setDbColor,
-    setSidebarWidth,
+    setSidebarPercent,
     openCreateDialog,
     openEditDialog,
     closeDialog,
@@ -210,6 +211,9 @@ export default function App() {
   const [renameObjectTarget, setRenameObjectTarget] = useState<SchemaItem | null>(null);
   const [renameObjectName, setRenameObjectName] = useState("");
   const [dropObjectTarget, setDropObjectTarget] = useState<SchemaItem | null>(null);
+  const [dropConfirmText, setDropConfirmText] = useState("");
+  const [truncateOpen, setTruncateOpen] = useState(false);
+  const [truncateInitialKeys, setTruncateInitialKeys] = useState<string[]>([]);
   const [ddlError, setDdlError] = useState<string | null>(null);
   const [ddlPending, setDdlPending] = useState(false);
   const activeQueryIdRef = useRef<string | null>(null);
@@ -248,7 +252,7 @@ export default function App() {
     : null;
 
   const schemaQuery = useQuery({
-    queryKey: ["schema", activeSession?.connectionId],
+    queryKey: ["schema", activeSession?.connectionId, activeSession?.database],
     queryFn: () => {
       if (!activeSession) return Promise.resolve([]);
       return commands.listSchemaItems(activeSession.connectionId);
@@ -731,7 +735,16 @@ export default function App() {
       }}
       onDropSchemaObject={(item) => {
         setDdlError(null);
+        setDropConfirmText("");
         setDropObjectTarget(item);
+      }}
+      onTruncateSchemaObject={(item) => {
+        setTruncateInitialKeys([`${item.schema}.${item.name}`]);
+        setTruncateOpen(true);
+      }}
+      onTruncateDatabase={() => {
+        setTruncateInitialKeys([]);
+        setTruncateOpen(true);
       }}
       onOpenCommands={() => setPaletteOpen(true)}
       onToggleTheme={toggleDark}
@@ -958,16 +971,20 @@ export default function App() {
 
       {/* Main Resizable Split Workbench */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <ResizablePanelGroup orientation="horizontal" className="flex-1 min-h-0">
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="flex-1 min-h-0"
+          defaultLayout={{ sidebar: sidebarPercent, main: 100 - sidebarPercent }}
+          onLayoutChanged={(layout) => {
+            if (typeof layout.sidebar === "number" && layout.sidebar > 0) {
+              setSidebarPercent(layout.sidebar);
+            }
+          }}
+        >
           <ResizablePanel
-            defaultSize={`${sidebarWidth}px`}
+            id="sidebar"
             minSize={`${SIDEBAR_MIN_WIDTH}px`}
-            maxSize={`${SIDEBAR_MAX_WIDTH}px`}
-            onResize={(size) => {
-              if (size.inPixels >= SIDEBAR_MIN_WIDTH) {
-                setSidebarWidth(size.inPixels);
-              }
-            }}
+            maxSize="30%"
             className="hidden md:flex flex-col min-h-0 bg-sidebar"
           >
             {sidebarNode}
@@ -975,7 +992,7 @@ export default function App() {
 
           <ResizableHandle withHandle className="hidden md:flex" />
 
-          <ResizablePanel minSize="40%" className="flex flex-col min-h-0">
+          <ResizablePanel id="main" minSize="40%" className="flex flex-col min-h-0">
             {showSettings ? (
               <SettingsPanel
                 dark={dark}
@@ -1170,7 +1187,7 @@ export default function App() {
                         if (activeProfile) openEditDialog(activeProfile);
                       }}
                       onUnlockWrites={
-                        activeSession.environment === "prod" && activeSession.isReadOnly
+                        activeSession.isReadOnly
                           ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
                           : undefined
                       }
@@ -1233,7 +1250,7 @@ export default function App() {
                         if (activeProfile) openEditDialog(activeProfile);
                       }}
                       onUnlockWrites={
-                        activeSession.environment === "prod" && activeSession.isReadOnly
+                        activeSession.isReadOnly
                           ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
                           : undefined
                       }
@@ -1284,7 +1301,7 @@ export default function App() {
                         if (activeProfile) openEditDialog(activeProfile);
                       }}
                       onUnlockWrites={
-                        activeSession.environment === "prod" && activeSession.isReadOnly
+                        activeSession.isReadOnly
                           ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
                           : undefined
                       }
@@ -1432,6 +1449,25 @@ export default function App() {
         }}
         onEditConnection={(conn) => openEditDialog(conn)}
       />
+
+      {activeSession && activeProfile && (
+        <TruncateObjectsDialog
+          open={truncateOpen}
+          connectionId={activeSession.connectionId}
+          databaseName={activeSession.database}
+          engine={activeProfile.engine}
+          items={schemaQuery.data ?? []}
+          initialSelectedKeys={truncateInitialKeys}
+          onOpenChange={setTruncateOpen}
+          onTruncated={() => {
+            void queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+            void schemaQuery.refetch();
+            for (const tab of tableTabs) {
+              void fetchTableTabPage(tab, 0);
+            }
+          }}
+        />
+      )}
 
       <DestructiveConfirmDialog
         open={Boolean(pendingDestructive)}
@@ -1669,7 +1705,12 @@ export default function App() {
 
       <AlertDialog
         open={Boolean(dropObjectTarget)}
-        onOpenChange={(open) => !open && setDropObjectTarget(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDropObjectTarget(null);
+            setDropConfirmText("");
+          }
+        }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1681,6 +1722,19 @@ export default function App() {
               This permanently drops {dropObjectTarget?.name} and all of its data.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="drop-object-confirm" className="text-xs">
+              Type <span className="font-mono font-semibold">{dropObjectTarget?.name}</span> to
+              confirm <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="drop-object-confirm"
+              value={dropConfirmText}
+              onChange={(e) => setDropConfirmText(e.target.value)}
+              placeholder={dropObjectTarget?.name ?? ""}
+              className="h-8 font-mono text-xs"
+            />
+          </div>
           {ddlError && (
             <p role="alert" className="text-sm text-destructive">
               {ddlError}
@@ -1690,7 +1744,7 @@ export default function App() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={ddlPending}
+              disabled={ddlPending || dropConfirmText.trim() !== (dropObjectTarget?.name ?? "")}
               onClick={async (e) => {
                 e.preventDefault();
                 if (!activeSession || !dropObjectTarget) return;

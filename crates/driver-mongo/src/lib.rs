@@ -3,12 +3,14 @@ use std::time::Instant;
 use futures_util::TryStreamExt;
 use mongodb::{
     Client,
-    bson::{Bson, Document},
+    bson::{Bson, Document, doc},
 };
 use shunyadb_core::{
     AppError, DatabaseEngine, DriverCapabilities,
     connections::ConnectionProfile,
-    query::{DocumentPage, QueryRequest, SchemaItem, SchemaItemKind, TableColumnInfo},
+    query::{
+        DocumentPage, QueryRequest, SchemaItem, SchemaItemKind, TableColumnInfo, TruncateTarget,
+    },
 };
 use tokio_util::sync::CancellationToken;
 
@@ -219,6 +221,39 @@ pub async fn drop_collection(
             res.map_err(|e| AppError::InvalidInput(format!("drop collection failed: {e}")))?;
         }
     };
+    Ok(())
+}
+
+/// Empties all documents from one or more `MongoDB` collections (`deleteMany({})`).
+pub async fn truncate_collections(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    targets: &[TruncateTarget],
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    if targets.is_empty() {
+        return Err(AppError::InvalidInput(
+            "select at least one collection to truncate".to_owned(),
+        ));
+    }
+    let mut names = Vec::with_capacity(targets.len());
+    for t in targets {
+        names.push(validate_mongo_collection_name(&t.name)?);
+    }
+    let client = tokio::select! {
+        () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+        res = connect_client(profile, secret) => res?,
+    };
+    let db = client.database(profile.database.trim());
+    for name in names {
+        let coll = db.collection::<Document>(name);
+        tokio::select! {
+            () = cancel.cancelled() => return Err(AppError::QueryCancelled),
+            res = coll.delete_many(doc! {}) => {
+                res.map_err(|e| AppError::InvalidInput(format!("truncate collection '{name}' failed: {e}")))?;
+            }
+        }
+    }
     Ok(())
 }
 

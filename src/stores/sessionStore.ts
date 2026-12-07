@@ -8,16 +8,15 @@ interface PersistedSettings {
   defaultTimeoutMs: number;
   timezone: string;
   dbColors: Record<string, string>;
-  sidebarWidth: number;
+  sidebarPercent: number;
 }
 
 const SETTINGS_KEY = "shunyadb-settings";
 export const SIDEBAR_MIN_WIDTH = 270;
-export const SIDEBAR_MAX_WIDTH = 420;
-const SIDEBAR_DEFAULT_WIDTH = 285;
+const SIDEBAR_DEFAULT_PERCENT = 23;
 
-function clampSidebarWidth(width: number): number {
-  return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+function clampSidebarPercent(pct: number): number {
+  return Math.round(Math.min(30, Math.max(14, pct)) * 10) / 10;
 }
 
 function loadSettings(): PersistedSettings {
@@ -28,7 +27,7 @@ function loadSettings(): PersistedSettings {
     defaultTimeoutMs: 15_000,
     timezone: "local",
     dbColors: {},
-    sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+    sidebarPercent: SIDEBAR_DEFAULT_PERCENT,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -57,10 +56,10 @@ function loadSettings(): PersistedSettings {
         parsed.dbColors && typeof parsed.dbColors === "object" && !Array.isArray(parsed.dbColors)
           ? (parsed.dbColors as Record<string, string>)
           : defaults.dbColors,
-      sidebarWidth:
-        typeof parsed.sidebarWidth === "number" && Number.isFinite(parsed.sidebarWidth)
-          ? clampSidebarWidth(parsed.sidebarWidth)
-          : defaults.sidebarWidth,
+      sidebarPercent:
+        typeof parsed.sidebarPercent === "number" && Number.isFinite(parsed.sidebarPercent)
+          ? clampSidebarPercent(parsed.sidebarPercent)
+          : defaults.sidebarPercent,
     };
   } catch {
     return defaults;
@@ -87,7 +86,7 @@ interface SessionUiState extends PersistedSettings {
   setDefaultTimeoutMs: (ms: number) => void;
   setTimezone: (tz: string) => void;
   setDbColor: (dbKey: string, color: string | null) => void;
-  setSidebarWidth: (width: number) => void;
+  setSidebarPercent: (pct: number) => void;
   openCreateDialog: () => void;
   openEditDialog: (conn: ConnectionProfile) => void;
   closeDialog: () => void;
@@ -105,7 +104,7 @@ function persistFromState(s: PersistedSettings) {
     defaultTimeoutMs: s.defaultTimeoutMs,
     timezone: s.timezone,
     dbColors: s.dbColors,
-    sidebarWidth: s.sidebarWidth,
+    sidebarPercent: s.sidebarPercent,
   });
 }
 
@@ -157,12 +156,12 @@ export const useSessionUiStore = create<SessionUiState>((set) => ({
       persistFromState({ ...s, dbColors: nextColors });
       return { dbColors: nextColors };
     }),
-  setSidebarWidth: (width) =>
+  setSidebarPercent: (pct) =>
     set((s) => {
-      const sidebarWidth = clampSidebarWidth(width);
-      if (sidebarWidth === s.sidebarWidth) return s;
-      persistFromState({ ...s, sidebarWidth });
-      return { sidebarWidth };
+      const sidebarPercent = clampSidebarPercent(pct);
+      if (sidebarPercent === s.sidebarPercent) return s;
+      persistFromState({ ...s, sidebarPercent });
+      return { sidebarPercent };
     }),
   openCreateDialog: () => set({ dialogOpen: true, editingConnection: null }),
   openEditDialog: (conn) => set({ dialogOpen: true, editingConnection: conn }),

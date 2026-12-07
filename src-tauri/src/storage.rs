@@ -191,7 +191,8 @@ impl SqliteStore {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let read_only_default = i64::from(input.environment == EnvironmentTag::Prod);
+        let read_only_default =
+            i64::from(input.read_only_default || input.environment == EnvironmentTag::Prod);
 
         let existing_created_at: Option<String> = conn
             .query_row(
@@ -594,6 +595,7 @@ mod tests {
             username: "readonly_user".to_owned(),
             environment: EnvironmentTag::Prod,
             ssl_mode: SslMode::Require,
+            read_only_default: true,
             secret: Some("super_secret_pw".to_owned()),
         };
 

@@ -20,6 +20,7 @@ import {
   type SavedQuery,
   type SessionSafetyState,
 } from "@/bindings";
+import { EngineBadge } from "@/components/EngineBadge";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -353,7 +354,7 @@ export function QueryWorkbench({
                 }}
               >
                 <Play data-icon="inline-start" className="size-3" />
-                Run
+                Run Query
               </Button>
             )}
           </div>
@@ -505,9 +506,7 @@ export function QueryWorkbench({
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium">{item.connectionName}</span>
                           <div className="flex items-center gap-1.5">
-                            <Badge variant="outline" className="font-mono text-xs">
-                              {item.engine}
-                            </Badge>
+                            <EngineBadge engine={item.engine} />
                             <Badge
                               variant={item.status === "ok" ? "success" : "destructive"}
                               className="text-xs"
@@ -547,9 +546,7 @@ export function QueryWorkbench({
                         >
                           <div className="flex items-center gap-2">
                             <span className="font-medium truncate">{item.name}</span>
-                            <Badge variant="outline" className="font-mono text-xs shrink-0">
-                              {item.engine}
-                            </Badge>
+                            <EngineBadge engine={item.engine} />
                           </div>
                           <pre className="font-mono text-xs text-muted-foreground truncate">
                             {item.queryText}
