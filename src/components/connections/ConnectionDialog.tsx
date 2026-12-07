@@ -250,15 +250,13 @@ export function ConnectionDialog({
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="conn-db">
-                {isSqlite ? "Database file" : "Database name"}
-                {isSqlite && <span className="text-destructive"> *</span>}
+                {isSqlite ? "Database file" : "Default database"}
+                <span className="text-destructive"> *</span>
               </Label>
               <Input
                 id="conn-db"
-                required={isSqlite}
-                placeholder={
-                  isSqlite ? "C:\\data\\local.db" : "Optional (leave blank to list all databases)"
-                }
+                required
+                placeholder={isSqlite ? "C:\\data\\local.db" : "e.g. kagaz or postgres"}
                 value={database}
                 onChange={(e) => setDatabase(e.target.value)}
               />

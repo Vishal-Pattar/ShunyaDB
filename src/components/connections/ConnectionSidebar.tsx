@@ -1,7 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   ChevronUp,
   Command as CommandIcon,
   Copy,
@@ -12,8 +11,8 @@ import {
   MoreVertical,
   Pencil,
   Plus,
-  RefreshCw,
   Settings2,
+  Stethoscope,
   Sun,
   Trash2,
   Unplug,
@@ -27,6 +26,7 @@ import {
   type SchemaItem,
   type SessionSafetyState,
 } from "@/bindings";
+import { ErrorAlert } from "@/components/ErrorAlert";
 import { SchemaExplorer } from "@/components/explorer/SchemaExplorer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,8 +38,31 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { UiError } from "@/lib/errors";
 import { formatConnectionUrl } from "@/lib/parseConnectionUrl";
+
+const ENGINE_BADGE = {
+  mongoDb: {
+    label: "MongoDB",
+    className: "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+  },
+  postgres: {
+    label: "PostgreSQL",
+    className: "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-400",
+  },
+  sqlite: {
+    label: "SQLite",
+    className: "border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  },
+} as const;
 
 const DB_COLOR_OPTIONS = [
   { label: "Emerald", value: "bg-emerald-500" },
@@ -117,7 +140,7 @@ interface ConnectionSidebarProps {
   schemaError: string | null;
   selectedSchemaItem: string | null;
   dbColors: Record<string, string>;
-  testFeedback: { id: string; result?: ConnectionTestResult; error?: string } | null;
+  testFeedback: { id: string; result?: ConnectionTestResult; error?: UiError | string } | null;
   isConnecting: boolean;
   onSetDbColor: (dbKey: string, color: string | null) => void;
   onDismissTestFeedback: () => void;
@@ -125,6 +148,7 @@ interface ConnectionSidebarProps {
   onConnect: (id: string, database?: string) => void;
   onDisconnect: () => void;
   onTest: (id: string) => void;
+  onDiagnose: (conn: ConnectionProfile) => void;
   onEdit: (conn: ConnectionProfile) => void;
   onDelete: (id: string) => void;
   onRefreshSchema: () => void;
@@ -161,6 +185,7 @@ export function ConnectionSidebar({
   onConnect,
   onDisconnect,
   onTest,
+  onDiagnose,
   onEdit,
   onDelete,
   onRefreshSchema,
@@ -177,10 +202,6 @@ export function ConnectionSidebar({
 }: ConnectionSidebarProps) {
   const [showProfiles, setShowProfiles] = useState(!activeSession);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
-  const [serverDbs, setServerDbs] = useState<
-    Record<string, { loading: boolean; dbs: string[]; error: string | null }>
-  >({});
   const activeConnection = connections.find(
     (connection) => connection.id === activeSession?.connectionId,
   );
@@ -190,30 +211,15 @@ export function ConnectionSidebar({
       : `${activeConnection.name} / ${activeSession?.database ?? ""}`
     : (activeSession?.connectionName ?? "Tables");
 
-  const loadServerDbs = async (connId: string) => {
-    setServerDbs((prev) => ({
-      ...prev,
-      [connId]: { loading: true, dbs: prev[connId]?.dbs ?? [], error: null },
-    }));
-    try {
-      const dbs = await commands.listServerDatabases(connId);
-      setServerDbs((prev) => ({ ...prev, [connId]: { loading: false, dbs, error: null } }));
-    } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : "Could not list databases";
-      setServerDbs((prev) => ({ ...prev, [connId]: { loading: false, dbs: [], error: msg } }));
-    }
-  };
-
-  const toggleServerDbs = (connId: string) => {
-    const nextExpanded = !expandedServers[connId];
-    setExpandedServers((prev) => ({ ...prev, [connId]: nextExpanded }));
-    if (nextExpanded && !serverDbs[connId]) {
-      void loadServerDbs(connId);
-    }
-  };
+  const serverDbsQuery = useQuery({
+    queryKey: ["server-databases", activeSession?.connectionId],
+    queryFn: () => {
+      if (!activeSession) return Promise.resolve([]);
+      return commands.listServerDatabases(activeSession.connectionId);
+    },
+    enabled: Boolean(activeSession && activeConnection?.engine !== "sqlite"),
+    staleTime: 60_000,
+  });
 
   const handleCopyUrl = async (conn: ConnectionProfile) => {
     try {
@@ -251,9 +257,37 @@ export function ConnectionSidebar({
           </>
         ) : (
           <>
-            <div className="flex min-w-0 items-center gap-2">
-              <Database className="size-5 shrink-0 text-primary" />
-              <h2 className="text-base font-semibold truncate">{schemaHeading}</h2>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Database className="size-4 shrink-0 text-primary" />
+              {activeSession && activeConnection?.engine !== "sqlite" ? (
+                <Select
+                  value={activeSession.database}
+                  disabled={isConnecting}
+                  onValueChange={(db) => {
+                    if (db && db !== activeSession.database) {
+                      onConnect(activeSession.connectionId, db);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="Switch database"
+                    className="h-7 min-w-0 flex-1 border-none bg-transparent px-1.5 text-xs font-mono shadow-none hover:bg-accent/60"
+                  >
+                    <SelectValue placeholder={activeSession.database} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Array.from(new Set([activeSession.database, ...(serverDbsQuery.data ?? [])]))
+                      .filter(Boolean)
+                      .map((dbName) => (
+                        <SelectItem key={dbName} value={dbName} className="text-xs font-mono">
+                          {dbName}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <h2 className="text-base font-semibold truncate">{schemaHeading}</h2>
+              )}
             </div>
             {activeConnection && (
               <Tooltip>
@@ -312,9 +346,6 @@ export function ConnectionSidebar({
             <div className="space-y-1.5">
               {connections.map((conn) => {
                 const isActive = activeSession?.connectionId === conn.id;
-                const isServerOnly = conn.engine !== "sqlite" && !conn.database.trim();
-                const isExpanded = Boolean(expandedServers[conn.id]);
-                const dbState = serverDbs[conn.id];
                 const endpoint =
                   conn.engine === "sqlite"
                     ? conn.database
@@ -324,7 +355,7 @@ export function ConnectionSidebar({
                 return (
                   <div
                     key={conn.id}
-                    className={`rounded-md border px-2.5 py-2 space-y-2 transition-colors ${
+                    className={`w-full rounded-md border p-2 space-y-1.5 transition-colors ${
                       isActive
                         ? "border-primary bg-accent/60"
                         : "border-sidebar-border bg-card/60 hover:bg-card"
@@ -344,265 +375,136 @@ export function ConnectionSidebar({
                             {conn.environment === "prod" && (
                               <Lock className="size-3 text-destructive shrink-0" />
                             )}
-                            <span className="text-sm font-medium truncate">{conn.name}</span>
-                            <Badge
-                              variant={
-                                conn.environment === "prod"
-                                  ? "destructive"
-                                  : conn.environment === "staging"
-                                    ? "warning"
-                                    : "success"
-                              }
-                              className="h-4 px-1.5 text-[10px] uppercase shrink-0"
-                            >
-                              {conn.environment}
-                            </Badge>
+                            <span title={endpoint} className="text-sm font-medium truncate">
+                              {conn.name}
+                            </span>
                             <Badge
                               variant="outline"
-                              className="h-4 px-1.5 font-mono text-[10px] shrink-0"
+                              className={`h-4 px-1.5 text-[10px] shrink-0 ${ENGINE_BADGE[conn.engine].className}`}
                             >
-                              {conn.engine}
+                              {ENGINE_BADGE[conn.engine].label}
                             </Badge>
                           </div>
 
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  type="button"
-                                  size="icon"
-                                  variant="ghost"
-                                  className="size-6 text-muted-foreground"
-                                  aria-label={`Copy URL for ${conn.name}`}
-                                  onClick={() => void handleCopyUrl(conn)}
-                                >
-                                  {copiedId === conn.id ? (
-                                    <Check className="size-3.5 text-emerald-500" />
-                                  ) : (
-                                    <Copy className="size-3.5" />
-                                  )}
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                {copiedId === conn.id ? "Copied!" : "Copy database URL"}
-                              </TooltipContent>
-                            </Tooltip>
-
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  size="icon"
-                                  variant="ghost"
-                                  className="size-6 shrink-0 text-muted-foreground"
-                                  aria-label={`Actions for ${conn.name}`}
-                                >
-                                  <MoreVertical className="size-3.5" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-44">
-                                <div className="px-2 py-1.5 space-y-1.5">
-                                  <span className="text-[11px] font-medium text-muted-foreground">
-                                    Strip color
-                                  </span>
-                                  <div className="grid grid-cols-4 gap-1">
-                                    {DB_COLOR_OPTIONS.map((opt) => (
-                                      <button
-                                        key={opt.value}
-                                        type="button"
-                                        aria-label={`${opt.label} for ${conn.name}`}
-                                        onClick={() => onSetDbColor(conn.id, opt.value)}
-                                        className={`h-4 w-full rounded-sm ${opt.value} ${
-                                          dbColors[conn.id] === opt.value
-                                            ? "ring-2 ring-foreground ring-offset-1 ring-offset-background"
-                                            : ""
-                                        }`}
-                                      />
-                                    ))}
-                                  </div>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-6 shrink-0 text-muted-foreground"
+                                aria-label={`Actions for ${conn.name}`}
+                              >
+                                <MoreVertical className="size-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <div className="px-2 py-1.5 space-y-1.5">
+                                <span className="text-[11px] font-medium text-muted-foreground">
+                                  Strip color
+                                </span>
+                                <div className="grid grid-cols-4 gap-1">
+                                  {DB_COLOR_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      aria-label={`${opt.label} for ${conn.name}`}
+                                      onClick={() => onSetDbColor(conn.id, opt.value)}
+                                      className={`h-4 w-full rounded-sm ${opt.value} ${
+                                        dbColors[conn.id] === opt.value
+                                          ? "ring-2 ring-foreground ring-offset-1 ring-offset-background"
+                                          : ""
+                                      }`}
+                                    />
+                                  ))}
                                 </div>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem onClick={() => void handleCopyUrl(conn)}>
-                                  <Copy className="size-3.5" />
-                                  Copy URL
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => onEdit(conn)}>
-                                  <Pencil className="size-3.5" />
-                                  Edit Profile
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onClick={() => onDelete(conn.id)}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                  Delete
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
+                              </div>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => void handleCopyUrl(conn)}>
+                                <Copy className="size-3.5" />
+                                Copy URL
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => onDiagnose(conn)}>
+                                <Stethoscope className="size-3.5" />
+                                Diagnose
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => onEdit(conn)}>
+                                <Pencil className="size-3.5" />
+                                Edit Profile
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                variant="destructive"
+                                onClick={() => onDelete(conn.id)}
+                              >
+                                <Trash2 className="size-3.5" />
+                                Delete
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="text-[11px] text-muted-foreground font-mono truncate">
-                                {endpoint}
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom" className="font-mono text-xs">
-                              {endpoint}
-                            </TooltipContent>
-                          </Tooltip>
-
-                          <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2.5 text-[11px]"
+                            onClick={() => onTest(conn.id)}
+                          >
+                            Test
+                          </Button>
+                          {isActive ? (
                             <Button
                               type="button"
                               size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() => onTest(conn.id)}
+                              variant="outline"
+                              className="h-6 px-2.5 text-[11px]"
+                              disabled
                             >
-                              Test
+                              Connected
                             </Button>
-                            {isServerOnly ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={isExpanded ? "secondary" : "default"}
-                                className="h-6 px-2 text-[11px]"
-                                aria-label={`Browse databases on ${conn.name}`}
-                                onClick={() => toggleServerDbs(conn.id)}
-                              >
-                                {isExpanded ? (
-                                  <ChevronDown className="size-3" />
-                                ) : (
-                                  <ChevronRight className="size-3" />
-                                )}
-                                Databases
-                              </Button>
-                            ) : isActive ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-[11px]"
-                                disabled
-                              >
-                                Connected
-                              </Button>
-                            ) : (
-                              <Button
-                                type="button"
-                                size="sm"
-                                className="h-6 px-2 text-[11px]"
-                                disabled={isConnecting}
-                                onClick={() => onConnect(conn.id)}
-                              >
-                                Connect
-                              </Button>
-                            )}
-                          </div>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-6 px-2.5 text-[11px]"
+                              disabled={isConnecting}
+                              onClick={() => onConnect(conn.id)}
+                            >
+                              Connect
+                            </Button>
+                          )}
                         </div>
                       </div>
                     </div>
 
-                    {isServerOnly && isExpanded && (
-                      <div className="border-t border-border/60 pt-2 pl-3 space-y-1">
-                        <div className="flex items-center justify-between px-1">
-                          <span className="text-[11px] font-medium text-muted-foreground">
-                            Databases on server
-                          </span>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="size-5 text-muted-foreground"
-                            aria-label={`Refresh databases on ${conn.name}`}
-                            disabled={dbState?.loading}
-                            onClick={() => void loadServerDbs(conn.id)}
-                          >
-                            <RefreshCw
-                              className={`size-3 ${dbState?.loading ? "animate-spin" : ""}`}
-                            />
-                          </Button>
-                        </div>
-                        {dbState?.loading && (
-                          <p className="px-1 text-xs text-muted-foreground">Loading databases...</p>
-                        )}
-                        {dbState?.error && (
-                          <p role="alert" className="px-1 text-xs text-destructive">
-                            {dbState.error}
-                          </p>
-                        )}
-                        {!dbState?.loading &&
-                          !dbState?.error &&
-                          dbState?.dbs.map((dbName) => {
-                            const isDbConnected = isActive && activeSession?.database === dbName;
-                            const dbColorKey = `${conn.id}:${dbName}`;
-                            return (
-                              <div
-                                key={dbName}
-                                className="flex items-center justify-between gap-2 rounded px-1.5 py-1 hover:bg-muted/50"
-                              >
-                                <span className="min-w-0 flex items-center gap-2">
-                                  <ColorStripPicker
-                                    color={dbColors[dbColorKey]}
-                                    label={dbName}
-                                    onSelect={(c) => onSetDbColor(dbColorKey, c)}
-                                  />
-                                  <span className="text-xs font-mono truncate">{dbName}</span>
-                                </span>
-                                {isDbConnected ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-5 px-2 text-[10px]"
-                                    disabled
-                                  >
-                                    Connected
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    className="h-5 px-2 text-[10px]"
-                                    disabled={isConnecting}
-                                    onClick={() => onConnect(conn.id, dbName)}
-                                  >
-                                    Connect
-                                  </Button>
-                                )}
-                              </div>
-                            );
-                          })}
-                      </div>
-                    )}
-
-                    {testFeedback?.id === conn.id && (
-                      <div
-                        role={testFeedback.result?.ok ? "status" : "alert"}
-                        className={`flex items-start justify-between gap-2 rounded px-2 py-1.5 text-xs ${
-                          testFeedback.result?.ok
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                            : "bg-destructive/15 text-destructive"
-                        }`}
-                      >
-                        <span className="min-w-0 break-words">
-                          {testFeedback.result
-                            ? `${testFeedback.result.message} (${testFeedback.result.latencyMs}ms)`
-                            : testFeedback.error}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Dismiss test message"
-                          onClick={onDismissTestFeedback}
-                          className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+                    {testFeedback?.id === conn.id &&
+                      (testFeedback.result ? (
+                        <div
+                          role="status"
+                          className="flex items-start justify-between gap-2 rounded px-2 py-1.5 text-xs bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
                         >
-                          <X className="size-3" />
-                        </button>
-                      </div>
-                    )}
+                          <span className="min-w-0 break-words">
+                            {`${testFeedback.result.message} (${testFeedback.result.latencyMs}ms)`}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Dismiss test message"
+                            onClick={onDismissTestFeedback}
+                            className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </div>
+                      ) : testFeedback.error ? (
+                        <ErrorAlert
+                          error={testFeedback.error}
+                          onRetry={() => onTest(conn.id)}
+                          onDiagnose={() => onDiagnose(conn)}
+                          onEditConnection={() => onEdit(conn)}
+                          onDismiss={onDismissTestFeedback}
+                        />
+                      ) : null)}
                   </div>
                 );
               })}

@@ -14,11 +14,11 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   type ConnectionInput,
+  type ConnectionProfile,
   type ConnectionTestResult,
   type CreateColumnDef,
   commands,
   type DatabaseEngine,
-  type ErrorPayload,
   type QueryResult,
   type SavedQuery,
   type SaveQueryInput,
@@ -27,6 +27,7 @@ import {
 } from "@/bindings";
 import { CommandPalette } from "@/components/CommandPalette";
 import { AuditLogPanel } from "@/components/connections/AuditLogPanel";
+import { ConnectionDiagnosticsDialog } from "@/components/connections/ConnectionDiagnosticsDialog";
 import { ConnectionDialog } from "@/components/connections/ConnectionDialog";
 import { ConnectionSidebar } from "@/components/connections/ConnectionSidebar";
 import { ProdSafetyBanner } from "@/components/connections/ProdSafetyBanner";
@@ -67,15 +68,8 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useSessionUiStore } from "@/stores/sessionStore";
-
-function formatError(err: unknown): string {
-  if (typeof err === "object" && err !== null && "code" in err && "message" in err) {
-    const payload = err as ErrorPayload;
-    return `${payload.code}: ${payload.message}`;
-  }
-  return err instanceof Error ? err.message : "Unexpected error";
-}
+import { formatError, toUiError, type UiError } from "@/lib/errors";
+import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, useSessionUiStore } from "@/stores/sessionStore";
 
 interface TableTab {
   id: string;
@@ -87,7 +81,7 @@ interface TableTab {
   isLoading: boolean;
   result: QueryResult | null;
   fetchedAt: number | null;
-  error: string | null;
+  error: UiError | null;
 }
 
 interface SchemaTab {
@@ -98,7 +92,7 @@ interface SchemaTab {
   isCollection: boolean;
   isLoading: boolean;
   columns: TableColumnInfo[];
-  error: string | null;
+  error: UiError | null;
 }
 
 interface QueryTab {
@@ -109,7 +103,7 @@ interface QueryTab {
   mongoOperation: string;
   page: number;
   result: QueryResult | null;
-  error: string | null;
+  error: UiError | null;
   savedQueryId: string | null;
 }
 
@@ -174,6 +168,7 @@ export default function App() {
     defaultTimeoutMs,
     timezone,
     dbColors,
+    sidebarWidth,
     toggleDark,
     setDark,
     setTablePageSize,
@@ -181,6 +176,7 @@ export default function App() {
     setDefaultTimeoutMs,
     setTimezone,
     setDbColor,
+    setSidebarWidth,
     openCreateDialog,
     openEditDialog,
     closeDialog,
@@ -193,8 +189,11 @@ export default function App() {
   const [testFeedback, setTestFeedback] = useState<{
     id: string;
     result?: ConnectionTestResult;
-    error?: string;
+    error?: UiError | string;
   } | null>(null);
+  const [diagnosticsConnection, setDiagnosticsConnection] = useState<ConnectionProfile | null>(
+    null,
+  );
 
   const [selectedSchemaItem, setSelectedSchemaItem] = useState<string | null>(null);
   const [selectedTable, setSelectedTable] = useState<{ schema: string; name: string } | null>(null);
@@ -315,7 +314,7 @@ export default function App() {
   const testMutation = useMutation({
     mutationFn: (id: string) => commands.testConnection(id),
     onSuccess: (result, id) => setTestFeedback({ id, result }),
-    onError: (err, id) => setTestFeedback({ id, error: formatError(err) }),
+    onError: (err, id) => setTestFeedback({ id, error: toUiError(err) }),
   });
 
   const connectMutation = useMutation({
@@ -426,7 +425,7 @@ export default function App() {
           });
           updateQueryTab(targetId, (tab) => ({ ...tab, result: refreshed, page: 0 }));
         } catch (err) {
-          updateQueryTab(targetId, (tab) => ({ ...tab, error: formatError(err) }));
+          updateQueryTab(targetId, (tab) => ({ ...tab, error: toUiError(err) }));
         } finally {
           activeQueryIdRef.current = null;
         }
@@ -446,7 +445,7 @@ export default function App() {
         setPendingDestructive(vars);
         updateQueryTab(targetId, (tab) => ({ ...tab, error: null }));
       } else {
-        updateQueryTab(targetId, (tab) => ({ ...tab, error: formatError(err) }));
+        updateQueryTab(targetId, (tab) => ({ ...tab, error: toUiError(err) }));
       }
       await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
     },
@@ -487,9 +486,7 @@ export default function App() {
       );
     } catch (err) {
       setTableTabs((prev) =>
-        prev.map((t) =>
-          t.id === tab.id ? { ...t, isLoading: false, error: formatError(err) } : t,
-        ),
+        prev.map((t) => (t.id === tab.id ? { ...t, isLoading: false, error: toUiError(err) } : t)),
       );
     }
   };
@@ -595,7 +592,7 @@ export default function App() {
       void fetchTableTabPage(tab, tab.page);
     } catch (err) {
       setTableTabs((prev) =>
-        prev.map((t) => (t.id === tab.id ? { ...t, error: formatError(err) } : t)),
+        prev.map((t) => (t.id === tab.id ? { ...t, error: toUiError(err) } : t)),
       );
     }
   };
@@ -618,9 +615,7 @@ export default function App() {
       );
     } catch (err) {
       setSchemaTabs((prev) =>
-        prev.map((t) =>
-          t.id === tab.id ? { ...t, isLoading: false, error: formatError(err) } : t,
-        ),
+        prev.map((t) => (t.id === tab.id ? { ...t, isLoading: false, error: toUiError(err) } : t)),
       );
     }
   };
@@ -691,6 +686,7 @@ export default function App() {
       onConnect={(id, database) => void connectMutation.mutateAsync({ id, database })}
       onDisconnect={() => void disconnectMutation.mutateAsync()}
       onTest={(id) => void testMutation.mutateAsync(id)}
+      onDiagnose={(conn) => setDiagnosticsConnection(conn)}
       onEdit={openEditDialog}
       onDelete={(id) => void deleteMutation.mutateAsync(id)}
       onRefreshSchema={() => void schemaQuery.refetch()}
@@ -964,9 +960,14 @@ export default function App() {
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <ResizablePanelGroup orientation="horizontal" className="flex-1 min-h-0">
           <ResizablePanel
-            defaultSize="24%"
-            minSize="18%"
-            maxSize="38%"
+            defaultSize={`${sidebarWidth}px`}
+            minSize={`${SIDEBAR_MIN_WIDTH}px`}
+            maxSize={`${SIDEBAR_MAX_WIDTH}px`}
+            onResize={(size) => {
+              if (size.inPixels >= SIDEBAR_MIN_WIDTH) {
+                setSidebarWidth(size.inPixels);
+              }
+            }}
             className="hidden md:flex flex-col min-h-0 bg-sidebar"
           >
             {sidebarNode}
@@ -974,7 +975,7 @@ export default function App() {
 
           <ResizableHandle withHandle className="hidden md:flex" />
 
-          <ResizablePanel defaultSize="76%" minSize="40%" className="flex flex-col min-h-0">
+          <ResizablePanel minSize="40%" className="flex flex-col min-h-0">
             {showSettings ? (
               <SettingsPanel
                 dark={dark}
@@ -1162,6 +1163,17 @@ export default function App() {
                       columns={activeSchemaTab.columns}
                       isLoading={activeSchemaTab.isLoading}
                       errorMessage={activeSchemaTab.error}
+                      onDiagnose={() => {
+                        if (activeProfile) setDiagnosticsConnection(activeProfile);
+                      }}
+                      onEditConnection={() => {
+                        if (activeProfile) openEditDialog(activeProfile);
+                      }}
+                      onUnlockWrites={
+                        activeSession.environment === "prod" && activeSession.isReadOnly
+                          ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
+                          : undefined
+                      }
                       onRefresh={() => void fetchSchemaTab(activeSchemaTab)}
                       onOpenData={() =>
                         handleOpenTableTab({
@@ -1214,6 +1226,17 @@ export default function App() {
                       structure={activeTableStructureQuery.data}
                       lastFetchedAt={activeTableTab.fetchedAt}
                       errorMessage={activeTableTab.error}
+                      onDiagnose={() => {
+                        if (activeProfile) setDiagnosticsConnection(activeProfile);
+                      }}
+                      onEditConnection={() => {
+                        if (activeProfile) openEditDialog(activeProfile);
+                      }}
+                      onUnlockWrites={
+                        activeSession.environment === "prod" && activeSession.isReadOnly
+                          ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
+                          : undefined
+                      }
                       onFetchPage={(nextPage) => void fetchTableTabPage(activeTableTab, nextPage)}
                       onViewSchema={() =>
                         handleOpenSchemaTab({
@@ -1254,6 +1277,17 @@ export default function App() {
                       isRunning={runQueryMutation.isPending}
                       result={activeQueryTab.result}
                       errorMessage={activeQueryTab.error}
+                      onDiagnose={() => {
+                        if (activeProfile) setDiagnosticsConnection(activeProfile);
+                      }}
+                      onEditConnection={() => {
+                        if (activeProfile) openEditDialog(activeProfile);
+                      }}
+                      onUnlockWrites={
+                        activeSession.environment === "prod" && activeSession.isReadOnly
+                          ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
+                          : undefined
+                      }
                       history={historyQuery.data ?? []}
                       historyLoading={historyQuery.isLoading}
                       savedQueries={savedQueriesQuery.data ?? []}
@@ -1388,6 +1422,15 @@ export default function App() {
         onSave={async (input) => {
           await saveMutation.mutateAsync(input);
         }}
+      />
+
+      <ConnectionDiagnosticsDialog
+        connection={diagnosticsConnection}
+        open={Boolean(diagnosticsConnection)}
+        onOpenChange={(open) => {
+          if (!open) setDiagnosticsConnection(null);
+        }}
+        onEditConnection={(conn) => openEditDialog(conn)}
       />
 
       <DestructiveConfirmDialog

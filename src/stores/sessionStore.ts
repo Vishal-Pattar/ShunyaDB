@@ -8,9 +8,17 @@ interface PersistedSettings {
   defaultTimeoutMs: number;
   timezone: string;
   dbColors: Record<string, string>;
+  sidebarWidth: number;
 }
 
 const SETTINGS_KEY = "shunyadb-settings";
+export const SIDEBAR_MIN_WIDTH = 270;
+export const SIDEBAR_MAX_WIDTH = 420;
+const SIDEBAR_DEFAULT_WIDTH = 285;
+
+function clampSidebarWidth(width: number): number {
+  return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
 
 function loadSettings(): PersistedSettings {
   const defaults: PersistedSettings = {
@@ -20,6 +28,7 @@ function loadSettings(): PersistedSettings {
     defaultTimeoutMs: 15_000,
     timezone: "local",
     dbColors: {},
+    sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -48,6 +57,10 @@ function loadSettings(): PersistedSettings {
         parsed.dbColors && typeof parsed.dbColors === "object" && !Array.isArray(parsed.dbColors)
           ? (parsed.dbColors as Record<string, string>)
           : defaults.dbColors,
+      sidebarWidth:
+        typeof parsed.sidebarWidth === "number" && Number.isFinite(parsed.sidebarWidth)
+          ? clampSidebarWidth(parsed.sidebarWidth)
+          : defaults.sidebarWidth,
     };
   } catch {
     return defaults;
@@ -74,6 +87,7 @@ interface SessionUiState extends PersistedSettings {
   setDefaultTimeoutMs: (ms: number) => void;
   setTimezone: (tz: string) => void;
   setDbColor: (dbKey: string, color: string | null) => void;
+  setSidebarWidth: (width: number) => void;
   openCreateDialog: () => void;
   openEditDialog: (conn: ConnectionProfile) => void;
   closeDialog: () => void;
@@ -91,6 +105,7 @@ function persistFromState(s: PersistedSettings) {
     defaultTimeoutMs: s.defaultTimeoutMs,
     timezone: s.timezone,
     dbColors: s.dbColors,
+    sidebarWidth: s.sidebarWidth,
   });
 }
 
@@ -141,6 +156,13 @@ export const useSessionUiStore = create<SessionUiState>((set) => ({
       }
       persistFromState({ ...s, dbColors: nextColors });
       return { dbColors: nextColors };
+    }),
+  setSidebarWidth: (width) =>
+    set((s) => {
+      const sidebarWidth = clampSidebarWidth(width);
+      if (sidebarWidth === s.sidebarWidth) return s;
+      persistFromState({ ...s, sidebarWidth });
+      return { sidebarWidth };
     }),
   openCreateDialog: () => set({ dialogOpen: true, editingConnection: null }),
   openEditDialog: (conn) => set({ dialogOpen: true, editingConnection: conn }),
