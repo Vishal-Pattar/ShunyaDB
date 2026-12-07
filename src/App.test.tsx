@@ -98,7 +98,7 @@ describe("App", () => {
     expect(screen.queryByRole("banner")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Query 1" })).toBeInTheDocument();
 
-    const tableBtn = await screen.findByText("public.events");
+    const tableBtn = await screen.findByText("events");
     fireEvent.click(tableBtn);
     expect(commands.executeQuery).not.toHaveBeenCalled();
 

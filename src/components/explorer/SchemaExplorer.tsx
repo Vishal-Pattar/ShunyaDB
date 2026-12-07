@@ -1,8 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Braces,
+  ChevronDown,
+  ChevronRight,
   Columns3,
   Eye,
+  Folder,
+  FolderOpen,
   MoreVertical,
   Pencil,
   Plus,
@@ -57,6 +61,7 @@ export function SchemaExplorer({
 }: SchemaExplorerProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState("");
+  const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -66,8 +71,52 @@ export function SchemaExplorer({
     );
   }, [items, filter]);
 
+  type TreeNode =
+    | { kind: "folder"; schema: string; count: number; expanded: boolean }
+    | { kind: "item"; item: SchemaItem; indented: boolean };
+
+  const visibleNodes = useMemo<TreeNode[]>(() => {
+    if (filtered.length === 0) return [];
+
+    const grouped = new Map<string, SchemaItem[]>();
+    for (const item of filtered) {
+      const list = grouped.get(item.schema);
+      if (list) list.push(item);
+      else grouped.set(item.schema, [item]);
+    }
+
+    const schemaNames = Array.from(grouped.keys()).sort((a, b) => {
+      if (a === "public") return -1;
+      if (b === "public") return 1;
+      return a.localeCompare(b);
+    });
+
+    const useFolders =
+      objectType === "tables" &&
+      (schemaNames.length > 1 || (schemaNames.length === 1 && schemaNames[0] !== "main"));
+
+    if (!useFolders) {
+      return filtered.map((item) => ({ kind: "item", item, indented: false }));
+    }
+
+    const isFiltering = filter.trim().length > 0;
+    const nodes: TreeNode[] = [];
+    for (const schema of schemaNames) {
+      const children = grouped.get(schema) ?? [];
+      const defaultOpen = schema === "public" || schema === schemaNames[0];
+      const expanded = isFiltering ? true : (expandedSchemas[schema] ?? defaultOpen);
+      nodes.push({ kind: "folder", schema, count: children.length, expanded });
+      if (expanded) {
+        for (const item of children) {
+          nodes.push({ kind: "item", item, indented: true });
+        }
+      }
+    }
+    return nodes;
+  }, [filtered, objectType, filter, expandedSchemas]);
+
   const virtualizer = useVirtualizer({
-    count: filtered.length,
+    count: visibleNodes.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 36,
     overscan: 12,
@@ -148,12 +197,52 @@ export function SchemaExplorer({
             }}
           >
             {virtualizer.getVirtualItems().map((vRow) => {
-              const item = filtered[vRow.index];
-              if (!item) return null;
+              const node = visibleNodes[vRow.index];
+              if (!node) return null;
+
+              if (node.kind === "folder") {
+                const FolderIcon = node.expanded ? FolderOpen : Folder;
+                return (
+                  <button
+                    key={`folder:${node.schema}`}
+                    type="button"
+                    aria-expanded={node.expanded}
+                    onClick={() =>
+                      setExpandedSchemas((prev) => ({
+                        ...prev,
+                        [node.schema]: !node.expanded,
+                      }))
+                    }
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: `${vRow.size}px`,
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    className="flex items-center justify-between gap-2 rounded-md px-2 text-sm font-mono text-sidebar-foreground hover:bg-sidebar-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {node.expanded ? (
+                        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <FolderIcon className="size-4 shrink-0 text-amber-500" />
+                      <span className="truncate font-medium">{node.schema}</span>
+                    </span>
+                    <span className="text-[11px] text-muted-foreground shrink-0">{node.count}</span>
+                  </button>
+                );
+              }
+
+              const { item, indented } = node;
               const fullName =
                 item.kind === "collection" || item.schema === "main"
                   ? item.name
                   : `${item.schema}.${item.name}`;
+              const displayLabel = indented ? item.name : fullName;
               const isSelected = selectedName === fullName;
               const ObjectIcon =
                 item.kind === "collection" ? Braces : item.kind === "view" ? Eye : Table2;
@@ -169,7 +258,9 @@ export function SchemaExplorer({
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`group flex items-center justify-between gap-1 rounded-md px-2 text-sm font-mono transition-colors ${
+                  className={`group flex items-center justify-between gap-1 rounded-md pr-2 text-sm font-mono transition-colors ${
+                    indented ? "pl-6" : "pl-2"
+                  } ${
                     isSelected
                       ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
                       : "text-sidebar-foreground hover:bg-sidebar-accent/70"
@@ -185,7 +276,7 @@ export function SchemaExplorer({
                         className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                       >
                         <ObjectIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                        <span className="truncate">{fullName}</span>
+                        <span className="truncate">{displayLabel}</span>
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="right">
