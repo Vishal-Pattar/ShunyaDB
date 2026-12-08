@@ -1,4 +1,3 @@
-import { Lock, Unlock } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { SessionSafetyState } from "@/bindings";
 import {
@@ -24,9 +23,10 @@ interface SafetyPillProps {
 /**
  * Top-right corner segment (see ADR 0006), inspired by the AWS account-color
  * segment but displaying access state instead of an account identity: a
- * slim 32px hanging tag flush with the top of the window (extending over
- * the top line) with rounded bottom corners (emerald = locked/safe,
- * matching the top line). Clicking toggles unlock.
+ * slim hanging tag flush with the top of the window (extending over the
+ * top line), sized like the AWS account segment: flat state color spanning
+ * ~half the header height (24px below the line), elliptical continuous
+ * bottom corners (10px x 6px). Clicking toggles unlock.
  */
 export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }: SafetyPillProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -45,23 +45,18 @@ export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }
       ? "Prod · Writes on"
       : "Staging";
   // State colors (same on the top line in App.tsx): emerald = locked/safe,
-  // red = prod writes unlocked (danger), amber = staging caution. The sheen
-  // gradient + inset highlight + soft drop shadow give the tag its material.
-  const segmentSheen =
-    "bg-[linear-gradient(180deg,rgba(255,255,255,0.16),transparent_55%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_8px_20px_-6px_rgba(0,0,0,0.35)]";
-  const segmentClass = `${
-    isReadOnly
-      ? "bg-emerald-700 text-white"
-      : isProd
-        ? "bg-destructive text-destructive-foreground"
-        : "bg-amber-500 text-amber-950"
-  } ${segmentSheen}`;
+  // red = prod writes unlocked (danger), amber = staging caution. Flat fills,
+  // matching the matte AWS account segment.
+  const segmentClass = isReadOnly
+    ? "bg-emerald-700 text-white"
+    : isProd
+      ? "bg-destructive text-destructive-foreground"
+      : "bg-amber-500 text-amber-950";
 
   const segment = (
     <span
-      className={`flex h-full w-full items-center gap-1 rounded-b-lg px-3 text-[10px] font-semibold whitespace-nowrap uppercase tracking-[0.05em] transition-colors duration-300 ${segmentClass}`}
+      className={`flex h-full w-full items-center px-3.5 text-[11px] font-semibold whitespace-nowrap uppercase tracking-[0.04em] transition-colors duration-300 [border-radius:0_0_10px_10px/0_0_6px_6px] ${segmentClass}`}
     >
-      {isReadOnly ? <Lock className="size-3 shrink-0" /> : <Unlock className="size-3 shrink-0" />}
       {segmentLabel}
     </span>
   );
@@ -80,7 +75,7 @@ export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }
         disabled={isMutating}
         onClick={() => setConfirmOpen(true)}
         aria-label={`Unlock writes for ${session.connectionName} (currently read-only${isProd ? ", production" : ""})`}
-        className="flex h-[32px] -mt-[3px] items-center self-start rounded-t-none rounded-b-lg px-0 hover:brightness-105"
+        className="flex h-[27px] -mt-[3px] items-center self-start px-0 transition hover:brightness-105 [border-radius:0_0_10px_10px/0_0_6px_6px]"
       >
         {segment}
       </Button>
@@ -94,7 +89,7 @@ export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }
         disabled={isMutating}
         onClick={() => void onLockWrites(session.connectionId)}
         aria-label={`Re-lock ${session.connectionName} to read-only (production writes currently unlocked)`}
-        className="flex h-[32px] -mt-[3px] items-center self-start rounded-t-none rounded-b-lg px-0 hover:brightness-105"
+        className="flex h-[27px] -mt-[3px] items-center self-start px-0 transition hover:brightness-105 [border-radius:0_0_10px_10px/0_0_6px_6px]"
       >
         {segment}
       </Button>
@@ -105,7 +100,7 @@ export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }
       <span
         role="status"
         aria-label={`${session.connectionName}, staging, read/write enabled`}
-        className="flex h-[32px] -mt-[3px] items-center self-start"
+        className="flex h-[27px] -mt-[3px] items-center self-start"
       >
         {segment}
       </span>
