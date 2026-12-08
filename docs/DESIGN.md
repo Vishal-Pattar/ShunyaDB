@@ -16,7 +16,7 @@ ShunyaDB is a **fast, compact, keyboard-first desktop workbench** inspired by mo
 |---|---|---|
 | `dev` | Subtle emerald/neutral badge | Standard read/write |
 | `staging` | Amber badge & subtle top border | Standard read/write with caution cue |
-| `prod` | Persistent high-contrast red/crimson banner & lock icon | Read-only by default; explicit per-session unlock required |
+| `prod` | AWS-inspired account-color line (ADR 0006): thin strip across the top of the window — emerald when read-only (safe/locked), glowing red only when writes are unlocked — plus a flush top-right corner tag labeled "Read-only" (same emerald, no gap at the top, rounded bottom corners) as the gate lock. No connection name in the corner. | Read-only by default; explicit per-session unlock required |
 
 ## Density & Layout
 - Compact desktop spacing (`4px` base grid, `28px`–`32px` row height in data grids, `36px` toolbar height).

@@ -19,7 +19,7 @@
 - [x] Connection manager UI (create, edit, test connection, delete, environment tag: `dev` / `staging` / `prod`, supporting `SQLite`, `PostgreSQL`, and `MongoDB`)
 - [x] **Production safety**:
   - [x] `prod`-tagged connections default to read-only (enforced in Rust, not just UI)
-  - [x] Persistent environment color banner in UI when connected to `prod`
+  - [x] Persistent environment signal in UI when connected to `prod` (AWS-inspired top account-color line + top-right read-only corner segment, ADR 0006)
   - [x] Explicit per-session write unlock flow with confirmation
   - [x] Statement classifier (`read`, `write`, `destructive`) in Rust before execution
   - [x] Local audit log recording every executed statement (never secrets or result data)

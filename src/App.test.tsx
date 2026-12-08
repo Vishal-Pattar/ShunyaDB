@@ -92,7 +92,7 @@ describe("App", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Read-Only Enforced")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /unlock writes/i })).toBeInTheDocument();
     });
 
     expect(screen.queryByRole("banner")).not.toBeInTheDocument();

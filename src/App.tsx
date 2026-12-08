@@ -30,7 +30,7 @@ import { AuditLogPanel } from "@/components/connections/AuditLogPanel";
 import { ConnectionDiagnosticsDialog } from "@/components/connections/ConnectionDiagnosticsDialog";
 import { ConnectionDialog } from "@/components/connections/ConnectionDialog";
 import { ConnectionSidebar } from "@/components/connections/ConnectionSidebar";
-import { ProdSafetyBanner } from "@/components/connections/ProdSafetyBanner";
+import { SafetyPill } from "@/components/connections/SafetyPill";
 import { TruncateObjectsDialog } from "@/components/explorer/TruncateObjectsDialog";
 import { DestructiveConfirmDialog } from "@/components/query/DestructiveConfirmDialog";
 import { QueryWorkbench } from "@/components/query/QueryWorkbench";
@@ -953,22 +953,25 @@ export default function App() {
     </Sheet>
   );
 
+  // AWS account-color line (ADR 0006): a constant thin strip across the very
+  // top of the window, using the exact same state colors as the corner
+  // segment (SafetyPill). Unlocked prod adds a glow.
+  const topBarClass = !activeSession
+    ? "bg-border/60"
+    : activeSession.isReadOnly
+      ? "bg-emerald-700"
+      : activeSession.environment === "prod"
+        ? "bg-destructive shadow-[0_2px_16px] shadow-destructive/50"
+        : activeSession.environment === "staging"
+          ? "bg-amber-500"
+          : "bg-border/60";
+
   return (
     <main className="h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col">
-      {/* Prod / Staging Safety Banner */}
-      {activeSession && (
-        <ProdSafetyBanner
-          session={activeSession}
-          isMutating={unlockMutation.isPending || lockMutation.isPending}
-          onUnlockWrites={async (id) => {
-            await unlockMutation.mutateAsync(id);
-          }}
-          onLockWrites={async (id) => {
-            await lockMutation.mutateAsync(id);
-          }}
-        />
-      )}
-
+      <div
+        aria-hidden="true"
+        className={`h-[3px] w-full shrink-0 transition-[background-color,box-shadow] duration-300 ${topBarClass}`}
+      />
       {/* Main Resizable Split Workbench */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <ResizablePanelGroup
@@ -1119,7 +1122,7 @@ export default function App() {
                     })}
                   </div>
 
-                  <div className="shrink-0 h-full flex items-center gap-1 px-2 border-l border-border">
+                  <div className="shrink-0 h-full flex items-center gap-1 border-l border-border pl-2">
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
@@ -1168,6 +1171,17 @@ export default function App() {
                       </TooltipTrigger>
                       <TooltipContent>Export query to file</TooltipContent>
                     </Tooltip>
+                    <span aria-hidden="true" className="mx-1.5 h-6 w-px bg-border/70" />
+                    <SafetyPill
+                      session={activeSession}
+                      isMutating={unlockMutation.isPending || lockMutation.isPending}
+                      onUnlockWrites={async (id) => {
+                        await unlockMutation.mutateAsync(id);
+                      }}
+                      onLockWrites={async (id) => {
+                        await lockMutation.mutateAsync(id);
+                      }}
+                    />
                   </div>
                 </div>
 

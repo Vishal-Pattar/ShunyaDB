@@ -8,7 +8,7 @@
 ## Production Connection Safety
 - Connections tagged `prod` default to **read-only** when opened.
 - The Rust execution layer rejects `write` and `destructive` statements on read-only connections before any query reaches a driver.
-- Switching a `prod` connection to writable requires an explicit **per-session unlock** with user confirmation and displays a persistent high-visibility banner in the UI.
+- Switching a `prod` connection to writable requires an explicit **per-session unlock** with user confirmation. The UI keeps a persistent, non-dismissible signal: an AWS-inspired account-color line across the top of the window (emerald = read-only/safe, glowing red only when prod writes are unlocked) plus a flush top-right corner tag in the same color labeled with the access state (ADR 0006).
 - Destructive statements (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`, Mongo `deleteMany` or `drop`) always require explicit confirmation.
 - **Recommended DB practice**: When connecting to production databases, prefer a dedicated **read-only database user** at the database server level in addition to ShunyaDB's client-side guardrails.
 

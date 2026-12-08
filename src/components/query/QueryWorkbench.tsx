@@ -347,7 +347,11 @@ export function QueryWorkbench({
             ) : (
               <Button
                 size="sm"
-                className="h-7 text-xs"
+                className={`h-7 text-xs ${
+                  session.environment === "prod" && !session.isReadOnly
+                    ? "ring-2 ring-destructive/70"
+                    : ""
+                }`}
                 onClick={() => {
                   setBottomTab("results");
                   onRun(0, defaultTimeoutMs);
