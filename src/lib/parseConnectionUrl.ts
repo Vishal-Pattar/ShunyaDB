@@ -9,6 +9,17 @@ export function formatConnectionUrl(conn: ConnectionProfile): string {
   if (conn.engine === "mongoDb") {
     return `mongodb://${userPart}${conn.host}:${conn.port}${dbPath}`;
   }
+  if (conn.engine === "mysql") {
+    const sslParam =
+      conn.sslMode === "disable"
+        ? "?ssl-mode=DISABLED"
+        : conn.sslMode === "require"
+          ? "?ssl-mode=REQUIRED"
+          : conn.sslMode === "verifyFull"
+            ? "?ssl-mode=VERIFY_IDENTITY"
+            : "";
+    return `mysql://${userPart}${conn.host}:${conn.port}${dbPath}${sslParam}`;
+  }
   const sslParam =
     conn.sslMode === "verifyFull" ? "verify-full" : conn.sslMode !== "prefer" ? conn.sslMode : null;
   const query = sslParam ? `?sslmode=${sslParam}` : "";
@@ -55,7 +66,7 @@ export function parseConnectionUrl(rawUrl: string): ParsedConnectionUrl {
     parsed = new URL(trimmed);
   } catch {
     throw new Error(
-      "Invalid URL format. Expected postgres://, mongodb://, mongodb+srv://, or sqlite://",
+      "Invalid URL format. Expected postgres://, mysql://, mongodb://, mongodb+srv://, or sqlite://",
     );
   }
 
@@ -110,7 +121,35 @@ export function parseConnectionUrl(rawUrl: string): ParsedConnectionUrl {
     };
   }
 
+  if (protocol === "mysql:") {
+    const host = parsed.hostname || "localhost";
+    const port = parsed.port ? Number(parsed.port) : 3306;
+    const resolvedPort = Number.isFinite(port) && port > 0 ? port : 3306;
+    const database = parsed.pathname.replace(/^\//, "");
+    const username = decodeURIComponent(parsed.username || "");
+    const sslParam = (parsed.searchParams.get("ssl-mode") ?? "").toLowerCase();
+    const sslMode: SslMode =
+      sslParam === "disabled"
+        ? "disable"
+        : sslParam === "required"
+          ? "require"
+          : sslParam === "verify_identity" || sslParam === "verify_ca"
+            ? "verifyFull"
+            : "prefer";
+
+    return {
+      name: database ? `${database} (${host})` : `${host}:${resolvedPort}`,
+      engine: "mysql",
+      host,
+      port: resolvedPort,
+      database,
+      username,
+      sslMode,
+      secret: trimmed,
+    };
+  }
+
   throw new Error(
-    `Unsupported protocol "${parsed.protocol}". Use postgres://, mongodb://, mongodb+srv://, or sqlite://`,
+    `Unsupported protocol "${parsed.protocol}". Use postgres://, mysql://, mongodb://, mongodb+srv://, or sqlite://`,
   );
 }

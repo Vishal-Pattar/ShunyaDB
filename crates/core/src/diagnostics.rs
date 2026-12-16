@@ -178,7 +178,7 @@ fn diagnose_by_message(code: ErrorCode, lower: &str) -> ErrorDiagnosis {
             title: "Database server refused the connection".to_owned(),
             cause: "No database service is listening on that host and port, or a firewall is rejecting the connection.".to_owned(),
             suggestions: vec![
-                "Start your local database service or Docker containers (`just db-up`).".to_owned(),
+                "Start your local database service (e.g. the native PostgreSQL/MongoDB Windows services), or Docker containers (`just db-up` if Docker is installed).".to_owned(),
                 "Verify the host and port (default: 5432 for PostgreSQL, 27017 for MongoDB).".to_owned(),
                 "If connecting remotely, check VPN access, firewall rules, and server listen_addresses.".to_owned(),
             ],

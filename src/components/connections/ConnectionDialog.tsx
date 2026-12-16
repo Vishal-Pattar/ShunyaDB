@@ -1,3 +1,4 @@
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
@@ -5,9 +6,11 @@ import type {
   ConnectionProfile,
   DatabaseEngine,
   EnvironmentTag,
+  SshAuthType,
   SslMode,
 } from "@/bindings";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -41,6 +44,7 @@ const DEFAULT_PORTS: Record<DatabaseEngine, number> = {
   postgres: 5432,
   mongoDb: 27017,
   sqlite: 0,
+  mysql: 3306,
 };
 
 export function ConnectionDialog({
@@ -60,6 +64,13 @@ export function ConnectionDialog({
   const [environment, setEnvironment] = useState<EnvironmentTag>("dev");
   const [sslMode, setSslMode] = useState<SslMode>("prefer");
   const [readOnlyDefault, setReadOnlyDefault] = useState(false);
+  const [sshEnabled, setSshEnabled] = useState(false);
+  const [sshHost, setSshHost] = useState("");
+  const [sshPort, setSshPort] = useState(22);
+  const [sshUsername, setSshUsername] = useState("");
+  const [sshAuthType, setSshAuthType] = useState<SshAuthType>("password");
+  const [sshKeyPath, setSshKeyPath] = useState("");
+  const [sshSecret, setSshSecret] = useState("");
   const [secret, setSecret] = useState("");
   const [importUrl, setImportUrl] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -78,6 +89,13 @@ export function ConnectionDialog({
       setEnvironment(editing.environment);
       setSslMode(editing.sslMode);
       setReadOnlyDefault(editing.readOnlyDefault || editing.environment === "prod");
+      setSshEnabled(editing.sshEnabled);
+      setSshHost(editing.sshHost);
+      setSshPort(editing.sshPort);
+      setSshUsername(editing.sshUsername);
+      setSshAuthType(editing.sshAuthType);
+      setSshKeyPath(editing.sshKeyPath);
+      setSshSecret("");
       setSecret("");
     } else {
       setName("");
@@ -89,6 +107,13 @@ export function ConnectionDialog({
       setEnvironment("dev");
       setSslMode("prefer");
       setReadOnlyDefault(false);
+      setSshEnabled(false);
+      setSshHost("");
+      setSshPort(22);
+      setSshUsername("");
+      setSshAuthType("password");
+      setSshKeyPath("");
+      setSshSecret("");
       setSecret("");
     }
   }, [open, editing]);
@@ -101,6 +126,14 @@ export function ConnectionDialog({
       setPort(DEFAULT_PORTS[next]);
       setHost(next === "sqlite" ? "local" : "127.0.0.1");
     }
+  };
+
+  const pickSshKeyFile = async () => {
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [{ name: "SSH private key", extensions: ["pem", "key", "ppk"] }],
+    });
+    if (typeof picked === "string") setSshKeyPath(picked);
   };
 
   const handleImportUrl = (raw?: string) => {
@@ -132,6 +165,13 @@ export function ConnectionDialog({
       username: isSqlite ? "" : username,
       environment,
       sslMode: isSqlite ? "disable" : sslMode,
+      sshEnabled: !isSqlite && sshEnabled,
+      sshHost: sshEnabled ? sshHost : "",
+      sshPort: sshPort || 22,
+      sshUsername: sshEnabled ? sshUsername : "",
+      sshAuthType,
+      sshKeyPath: sshEnabled && sshAuthType === "privateKey" ? sshKeyPath : "",
+      sshSecret: sshEnabled && sshSecret.length > 0 ? sshSecret : null,
       readOnlyDefault: environment === "prod" ? true : readOnlyDefault,
       secret: secret.length > 0 ? secret : null,
     });
@@ -155,7 +195,7 @@ export function ConnectionDialog({
                 id="conn-import-url"
                 rows={2}
                 aria-label="Connection URL"
-                placeholder="Paste postgres://, mongodb://, or sqlite:// URL"
+                placeholder="Paste postgres://, mysql://, mongodb://, or sqlite:// URL"
                 autoComplete="off"
                 value={importUrl}
                 onChange={(e) => setImportUrl(e.target.value)}
@@ -204,6 +244,7 @@ export function ConnectionDialog({
                     <SelectItem value="sqlite">SQLite</SelectItem>
                     <SelectItem value="postgres">PostgreSQL</SelectItem>
                     <SelectItem value="mongoDb">MongoDB</SelectItem>
+                    <SelectItem value="mysql">MySQL</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -352,6 +393,129 @@ export function ConnectionDialog({
                   </Select>
                 </div>
               </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="conn-ssh-enabled"
+                  checked={sshEnabled}
+                  onCheckedChange={(v) => setSshEnabled(v === true)}
+                />
+                <Label htmlFor="conn-ssh-enabled">Connect through SSH tunnel</Label>
+              </div>
+              {sshEnabled && (
+                <div className="space-y-4 rounded-md border border-border p-3">
+                  <div className="grid gap-4 sm:grid-cols-[1fr_110px]">
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="conn-ssh-host">
+                        SSH host <span className="text-destructive">*</span>
+                      </Label>
+                      <Input
+                        id="conn-ssh-host"
+                        placeholder="jump.example.com"
+                        value={sshHost}
+                        onChange={(e) => setSshHost(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="conn-ssh-port">SSH port</Label>
+                      <Input
+                        id="conn-ssh-port"
+                        type="number"
+                        value={sshPort}
+                        onChange={(e) => setSshPort(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="conn-ssh-user">
+                        SSH username <span className="text-destructive">*</span>
+                      </Label>
+                      <Input
+                        id="conn-ssh-user"
+                        autoComplete="username"
+                        value={sshUsername}
+                        onChange={(e) => setSshUsername(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="conn-ssh-auth">SSH authentication</Label>
+                      <Select
+                        value={sshAuthType}
+                        onValueChange={(v) => setSshAuthType(v as SshAuthType)}
+                      >
+                        <SelectTrigger id="conn-ssh-auth" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="password">Password</SelectItem>
+                          <SelectItem value="privateKey">Private key file</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {sshAuthType === "password" ? (
+                      <div className="flex flex-col gap-1.5 sm:col-span-2">
+                        <Label htmlFor="conn-ssh-password">SSH password</Label>
+                        <Input
+                          id="conn-ssh-password"
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={
+                            editing?.hasSshSecret
+                              ? "Saved — leave blank to keep"
+                              : "Enter SSH password"
+                          }
+                          value={sshSecret}
+                          onChange={(e) => setSshSecret(e.target.value)}
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-col gap-1.5 sm:col-span-2">
+                          <Label htmlFor="conn-ssh-key-path">
+                            Private key file <span className="text-destructive">*</span>
+                          </Label>
+                          <div className="flex gap-2">
+                            <Input
+                              id="conn-ssh-key-path"
+                              placeholder="C:\\Users\\you\\.ssh\\id_ed25519"
+                              value={sshKeyPath}
+                              onChange={(e) => setSshKeyPath(e.target.value)}
+                              className="flex-1 font-mono text-xs"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void pickSshKeyFile()}
+                            >
+                              Browse…
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-1.5 sm:col-span-2">
+                          <Label htmlFor="conn-ssh-passphrase">Key passphrase (if any)</Label>
+                          <Input
+                            id="conn-ssh-passphrase"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder={
+                              editing?.hasSshSecret
+                                ? "Saved — leave blank to keep"
+                                : "Enter passphrase"
+                            }
+                            value={sshSecret}
+                            onChange={(e) => setSshSecret(e.target.value)}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    The database host/port above is reached from the jump host, so use its private
+                    address there.
+                  </p>
+                </div>
+              )}
             </section>
           )}
 

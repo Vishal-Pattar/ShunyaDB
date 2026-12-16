@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -184,7 +185,7 @@ export function TableStructureView({
                         {col.isPrimaryKey && (
                           <Badge
                             variant="outline"
-                            className="border-amber-500/40 text-amber-500 text-[10px] uppercase"
+                            className="border-amber-500/40 text-amber-500 text-xs uppercase"
                           >
                             PK
                           </Badge>
@@ -192,7 +193,7 @@ export function TableStructureView({
                         {col.isForeignKey && (
                           <Badge
                             variant="outline"
-                            className="border-sky-500/40 text-sky-500 text-[10px] uppercase"
+                            className="border-sky-500/40 text-sky-500 text-xs uppercase"
                           >
                             FK
                           </Badge>
@@ -337,14 +338,14 @@ export function TableStructureView({
                 className="font-mono"
               />
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="add-col-nullable"
                 checked={colNullable}
-                onChange={(e) => setColNullable(e.target.checked)}
+                onCheckedChange={(v) => setColNullable(v === true)}
               />
-              Nullable
-            </label>
+              <Label htmlFor="add-col-nullable">Nullable</Label>
+            </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
                 Cancel

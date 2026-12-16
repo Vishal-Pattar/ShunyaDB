@@ -173,7 +173,7 @@ export function DataGrid({
                     className="h-8 w-40 px-2 text-sm font-mono"
                   />
                   <Button
-                    size="icon"
+                    size="icon-sm"
                     variant="ghost"
                     disabled={isSaving}
                     aria-label="Save cell"
@@ -198,7 +198,7 @@ export function DataGrid({
                     <Check className="text-primary" />
                   </Button>
                   <Button
-                    size="icon"
+                    size="icon-sm"
                     variant="ghost"
                     aria-label="Cancel edit"
                     onClick={() => setEditingCell(null)}
@@ -226,11 +226,10 @@ export function DataGrid({
                   {isJson && (
                     <Button
                       type="button"
-                      size="icon"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label={`Inspect ${col.name} JSON`}
                       onClick={() => onInspectJson(`${col.name} (row ${row.index + 1})`, formatted)}
-                      className="size-7"
                     >
                       <Braces className="text-primary" />
                     </Button>
@@ -238,7 +237,7 @@ export function DataGrid({
                   {!isReadOnly && canInlineEdit && colIdx > 0 && onInlineSave && (
                     <Button
                       type="button"
-                      size="icon"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label={`Edit ${col.name}`}
                       onClick={() =>
@@ -248,7 +247,6 @@ export function DataGrid({
                           draft: cell.kind === "null" ? "" : formatted,
                         })
                       }
-                      className="size-7"
                     >
                       <Pencil className="text-muted-foreground" />
                     </Button>

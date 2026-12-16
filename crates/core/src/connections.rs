@@ -67,10 +67,40 @@ impl SslMode {
     }
 }
 
+/// Authentication method for the SSH jump host.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuthType {
+    #[default]
+    Password,
+    PrivateKey,
+}
+
+impl SshAuthType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::PrivateKey => "privateKey",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw {
+            "password" => Ok(Self::Password),
+            "privateKey" => Ok(Self::PrivateKey),
+            _ => Err(AppError::InvalidInput(format!(
+                "unknown SSH auth type: {raw}"
+            ))),
+        }
+    }
+}
+
 /// Non-sensitive connection metadata stored in local SQLite.
 /// Secrets (passwords / connection URIs) are never included here.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ConnectionProfile {
     pub id: String,
     pub name: String,
@@ -81,6 +111,18 @@ pub struct ConnectionProfile {
     pub username: String,
     pub environment: EnvironmentTag,
     pub ssl_mode: SslMode,
+    pub ssh_enabled: bool,
+    pub ssh_host: String,
+    pub ssh_port: u16,
+    pub ssh_username: String,
+    pub ssh_auth_type: SshAuthType,
+    pub ssh_key_path: String,
+    pub has_ssh_secret: bool,
+    /// Transient SSH secret (password or key passphrase) injected from the
+    /// credential store just before driver calls; never persisted or sent
+    /// to the frontend.
+    #[serde(skip)]
+    pub ssh_secret: Option<String>,
     pub read_only_default: bool,
     pub has_secret: bool,
     pub created_at: String,
@@ -100,6 +142,22 @@ pub struct ConnectionInput {
     pub username: String,
     pub environment: EnvironmentTag,
     pub ssl_mode: SslMode,
+    #[serde(default)]
+    pub ssh_enabled: bool,
+    #[serde(default)]
+    pub ssh_host: String,
+    #[serde(default)]
+    pub ssh_port: u16,
+    #[serde(default)]
+    pub ssh_username: String,
+    #[serde(default)]
+    pub ssh_auth_type: SshAuthType,
+    #[serde(default)]
+    pub ssh_key_path: String,
+    /// Optional SSH password or key passphrase; empty/missing keeps the
+    /// stored secret. Stored only in Windows Credential Manager.
+    #[serde(default)]
+    pub ssh_secret: Option<String>,
     #[serde(default)]
     pub read_only_default: bool,
     /// Optional password or connection URI; stored only in Windows Credential Manager.

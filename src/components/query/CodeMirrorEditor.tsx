@@ -1,5 +1,5 @@
 import { json } from "@codemirror/lang-json";
-import { PostgreSQL, SQLite, sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, SQLite, sql } from "@codemirror/lang-sql";
 import { EditorView, keymap } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useMemo } from "react";
@@ -43,7 +43,11 @@ export default function CodeMirrorEditor({
 }: CodeMirrorEditorProps) {
   const extensions = useMemo(() => {
     const langExt =
-      engine === "mongoDb" ? json() : sql({ dialect: engine === "postgres" ? PostgreSQL : SQLite });
+      engine === "mongoDb"
+        ? json()
+        : sql({
+            dialect: engine === "postgres" ? PostgreSQL : engine === "mysql" ? MySQL : SQLite,
+          });
 
     const runKeymap = keymap.of([
       {

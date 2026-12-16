@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 shunyadb-core.workspace = true
 shunyadb-driver-mongo.workspace = true
+shunyadb-driver-mysql.workspace = true
 shunyadb-driver-postgres.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true

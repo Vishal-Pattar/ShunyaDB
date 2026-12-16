@@ -6,6 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	getAppInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("get_app_info", undefined, options),
+	createSampleDatabase: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionProfile>("create_sample_database", undefined, options),
 	listConnections: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionProfile[]>("list_connections", undefined, options),
 	saveConnection: (input: ConnectionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionProfile>("save_connection", { input }, options),
 	deleteConnection: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_connection", { id }, options),
@@ -26,6 +27,13 @@ export const commands = {
 	inspectTruncateDependencies: (connectionId: string, targets: TruncateTarget[], options?: InvokeOptions) => __TAURI_INVOKE<TruncateTableDependencies[]>("inspect_truncate_dependencies", { connectionId, targets }, options),
 	truncateSchemaObjects: (request: TruncateObjectsRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("truncate_schema_objects", { request }, options),
 	alterTableColumn: (request: AlterTableColumnRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("alter_table_column", { request }, options),
+	getCollectionStats: (connectionId: string, collection: string, options?: InvokeOptions) => __TAURI_INVOKE<CollectionStats>("get_collection_stats", { connectionId, collection }, options),
+	listIndexes: (connectionId: string, collection: string, options?: InvokeOptions) => __TAURI_INVOKE<IndexInfo_Serialize[]>("list_indexes", { connectionId, collection }, options),
+	createIndex: (connectionId: string, collection: string, keys: string, name: string | null, unique: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_index", { connectionId, collection, keys, name, unique }, options),
+	dropIndex: (connectionId: string, collection: string, indexName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("drop_index", { connectionId, collection, indexName }, options),
+	createDatabase: (connectionId: string, database: string, collection: string, capped: boolean, cappedSizeBytes: number | null, maxDocuments: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_database", { connectionId, database, collection, capped, cappedSizeBytes, maxDocuments }, options),
+	dropDatabase: (connectionId: string, database: string, destructiveConfirmed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("drop_database", { connectionId, database, destructiveConfirmed }, options),
+	explainFind: (connectionId: string, collection: string, filter: string, sort: string | null, projection: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("explain_find", { connectionId, collection, filter, sort, projection }, options),
 	executeQuery: (request: QueryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QueryResult>("execute_query", { request }, options),
 	cancelQuery: (queryId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_query", { queryId }, options),
 	updateCell: (request: CellUpdateRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_cell", { request }, options),
@@ -105,6 +113,17 @@ export type CellUpdateRequest_Serialize = {
 /**  Lossless relational cell value (large integers/timestamps/UUIDs use `Text`). */
 export type CellValue = { kind: "null" } | { kind: "bool"; value: boolean } | { kind: "int"; value: number } | { kind: "float"; value: number | null } | { kind: "text"; value: string } | { kind: "json"; value: string };
 
+/**  `MongoDB` collection statistics (`collStats`), Compass collection-header parity. */
+export type CollectionStats = {
+	documentCount: number | null,
+	totalSize: number | null,
+	storageSize: number | null,
+	avgObjSize: number | null,
+	indexCount: number | null,
+	indexSizeTotal: number | null,
+	capped: boolean,
+};
+
 /**  Column descriptor for relational query results. */
 export type ColumnMeta = {
 	name: string,
@@ -146,6 +165,17 @@ export type ConnectionInput_Deserialize = {
 	username: string,
 	environment: EnvironmentTag,
 	sslMode: SslMode,
+	sshEnabled?: boolean,
+	sshHost?: string,
+	sshPort?: number,
+	sshUsername?: string,
+	sshAuthType?: SshAuthType,
+	sshKeyPath?: string,
+	/**
+	 *  Optional SSH password or key passphrase; empty/missing keeps the
+	 *  stored secret. Stored only in Windows Credential Manager.
+	 */
+	sshSecret?: string | null,
 	readOnlyDefault?: boolean,
 	/**  Optional password or connection URI; stored only in Windows Credential Manager. */
 	secret?: string | null,
@@ -162,6 +192,17 @@ export type ConnectionInput_Serialize = {
 	username: string,
 	environment: EnvironmentTag,
 	sslMode: SslMode,
+	sshEnabled: boolean,
+	sshHost: string,
+	sshPort: number,
+	sshUsername: string,
+	sshAuthType: SshAuthType,
+	sshKeyPath: string,
+	/**
+	 *  Optional SSH password or key passphrase; empty/missing keeps the
+	 *  stored secret. Stored only in Windows Credential Manager.
+	 */
+	sshSecret: string | null,
 	readOnlyDefault: boolean,
 	/**  Optional password or connection URI; stored only in Windows Credential Manager. */
 	secret: string | null,
@@ -181,6 +222,13 @@ export type ConnectionProfile = {
 	username: string,
 	environment: EnvironmentTag,
 	sslMode: SslMode,
+	sshEnabled: boolean,
+	sshHost: string,
+	sshPort: number,
+	sshUsername: string,
+	sshAuthType: SshAuthType,
+	sshKeyPath: string,
+	hasSshSecret: boolean,
 	readOnlyDefault: boolean,
 	hasSecret: boolean,
 	createdAt: string,
@@ -211,6 +259,12 @@ export type CreateObjectRequest_Deserialize = {
 	schema?: string | null,
 	name: string,
 	columns: CreateColumnDef[],
+	/**  `MongoDB` only: create as a capped collection. */
+	capped?: boolean | null,
+	/**  `MongoDB` capped size in bytes (default applied by the driver when capped). */
+	cappedSizeBytes?: number | null,
+	/**  `MongoDB` capped maximum document count. */
+	maxDocuments?: number | null,
 };
 
 /**  Request to create a new table or MongoDB collection. */
@@ -219,10 +273,16 @@ export type CreateObjectRequest_Serialize = {
 	schema: string | null,
 	name: string,
 	columns: CreateColumnDef[],
+	/**  `MongoDB` only: create as a capped collection. */
+	capped?: boolean,
+	/**  `MongoDB` capped size in bytes (default applied by the driver when capped). */
+	cappedSizeBytes?: number | null,
+	/**  `MongoDB` capped maximum document count. */
+	maxDocuments?: number | null,
 };
 
 /**  Supported database engines. */
-export type DatabaseEngine = "postgres" | "mongoDb" | "sqlite";
+export type DatabaseEngine = "postgres" | "mongoDb" | "sqlite" | "mysql";
 
 /**  High-level category for diagnosed errors so the UI can show tailored guidance. */
 export type DiagnosticCategory = "network" | "tls" | "auth" | "notFound" | "syntax" | "permission" | "readOnly" | "timeout" | "config" | "unknown";
@@ -323,6 +383,35 @@ export type ErrorPayload_Serialize = {
 /**  Export format for query results. */
 export type ExportFormat = "csv" | "json";
 
+/**  `MongoDB` index metadata for the Compass-style Indexes tab. */
+export type IndexInfo = IndexInfo_Serialize | IndexInfo_Deserialize;
+
+/**  `MongoDB` index metadata for the Compass-style Indexes tab. */
+export type IndexInfo_Deserialize = {
+	name: string,
+	keys: IndexKeyInfo[],
+	unique: boolean,
+	sizeBytes: number | null,
+	accesses: number | null,
+	lastAccessedAt?: string | null,
+};
+
+/**  `MongoDB` index metadata for the Compass-style Indexes tab. */
+export type IndexInfo_Serialize = {
+	name: string,
+	keys: IndexKeyInfo[],
+	unique: boolean,
+	sizeBytes: number | null,
+	accesses: number | null,
+	lastAccessedAt: string | null,
+};
+
+/**  One key of a `MongoDB` index (`field` + `order` such as `1`, `-1`, `text`). */
+export type IndexKeyInfo = {
+	field: string,
+	order: string,
+};
+
 /**  Executed query history entry stored in local SQLite. */
 export type QueryHistoryItem = QueryHistoryItem_Serialize | QueryHistoryItem_Deserialize;
 
@@ -364,6 +453,10 @@ export type QueryRequest_Deserialize = {
 	collection?: string | null,
 	/**  `MongoDB` operation (`find`, `insertOne`, `deleteMany`, `drop`, etc.). */
 	mongoOperation?: string | null,
+	/**  Optional `MongoDB` sort document JSON (`sort` option for `find`). */
+	mongoSort?: string | null,
+	/**  Optional `MongoDB` projection document JSON (`projection` option for `find`). */
+	mongoProjection?: string | null,
 	page: number,
 	pageSize: number,
 	timeoutMs: number,
@@ -379,6 +472,10 @@ export type QueryRequest_Serialize = {
 	collection: string | null,
 	/**  `MongoDB` operation (`find`, `insertOne`, `deleteMany`, `drop`, etc.). */
 	mongoOperation: string | null,
+	/**  Optional `MongoDB` sort document JSON (`sort` option for `find`). */
+	mongoSort?: string,
+	/**  Optional `MongoDB` projection document JSON (`projection` option for `find`). */
+	mongoProjection?: string,
 	page: number,
 	pageSize: number,
 	timeoutMs: number,
@@ -472,6 +569,9 @@ export type SessionSafetyState = {
 	isReadOnly: boolean,
 	prodWritesUnlocked: boolean,
 };
+
+/**  Authentication method for the SSH jump host. */
+export type SshAuthType = "password" | "privateKey";
 
 /**  TLS/SSL mode for network database connections. */
 export type SslMode = "disable" | "prefer" | "require" | "verifyFull";

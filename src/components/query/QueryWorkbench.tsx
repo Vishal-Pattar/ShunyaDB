@@ -60,6 +60,23 @@ import { JsonInspector } from "./JsonInspector";
 
 const LazyCodeMirrorEditor = lazy(() => import("./CodeMirrorEditor"));
 
+const MONGO_OPERATION_HINTS: Record<string, string> = {
+  find: "Filter JSON, e.g. {} — sort/projection via the collection Documents tab Options.",
+  findOne: "Filter JSON, e.g. {}",
+  insertOne: "Document JSON to insert.",
+  insertMany: "JSON array of documents to insert.",
+  updateOne: '{"filter": {...}, "update": {"$set": {...}}}',
+  updateMany: '{"filter": {...}, "update": {"$set": {...}}}',
+  replaceOne: '{"filter": {"_id": ...}, "replacement": {...}}',
+  deleteOne: 'Filter JSON, e.g. {"_id": ...} — confirmation required.',
+  deleteMany: "Filter JSON, e.g. {} — confirmation required.",
+  aggregate:
+    'Pipeline JSON array, e.g. [{ "$match": {} }, { "$limit": 10 }] — paginated automatically.',
+  countDocuments: "Filter JSON, e.g. {}",
+  distinct: '{"field": "status", "filter": {}}',
+  drop: "Drops the collection (editor text ignored) — confirmation required.",
+};
+
 interface QueryWorkbenchProps {
   session: SessionSafetyState;
   engine: DatabaseEngine;
@@ -226,14 +243,21 @@ export function QueryWorkbench({
                         }}
                         className="h-9 pr-8 text-sm font-mono"
                       />
-                      <button
-                        type="button"
-                        aria-label="Toggle collections"
-                        onClick={() => setCollectionOpen((prev) => !prev)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                      >
-                        <ChevronsUpDown className="size-3.5 opacity-60" />
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label="Toggle collections"
+                            onClick={() => setCollectionOpen((prev) => !prev)}
+                            className="absolute right-1 top-1/2 size-7 -translate-y-1/2 text-muted-foreground"
+                          >
+                            <ChevronsUpDown className="size-3.5 opacity-60" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Toggle collections</TooltipContent>
+                      </Tooltip>
                     </div>
                   </PopoverTrigger>
                   <PopoverContent
@@ -246,14 +270,15 @@ export function QueryWorkbench({
                         name.toLowerCase().includes(collectionName.trim().toLowerCase()),
                       )
                       .map((name) => (
-                        <button
+                        <Button
                           key={name}
                           type="button"
+                          variant="ghost"
                           onClick={() => {
                             onCollectionNameChange(name);
                             setCollectionOpen(false);
                           }}
-                          className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                          className="h-auto w-full justify-start gap-2 rounded-sm px-2 py-1.5 font-mono text-xs"
                         >
                           <Check
                             className={`size-3.5 shrink-0 ${
@@ -261,7 +286,7 @@ export function QueryWorkbench({
                             }`}
                           />
                           <span className="truncate">{name}</span>
-                        </button>
+                        </Button>
                       ))}
                     {collections.filter((name) =>
                       name.toLowerCase().includes(collectionName.trim().toLowerCase()),
@@ -286,13 +311,24 @@ export function QueryWorkbench({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="find">find (read)</SelectItem>
+                    <SelectItem value="findOne">findOne (read)</SelectItem>
+                    <SelectItem value="aggregate">aggregate (read)</SelectItem>
+                    <SelectItem value="countDocuments">countDocuments (read)</SelectItem>
+                    <SelectItem value="distinct">distinct (read)</SelectItem>
                     <SelectItem value="insertOne">insertOne (write)</SelectItem>
-                    <SelectItem value="deleteOne">deleteOne (write)</SelectItem>
+                    <SelectItem value="insertMany">insertMany (write)</SelectItem>
+                    <SelectItem value="updateOne">updateOne (write)</SelectItem>
+                    <SelectItem value="updateMany">updateMany (write)</SelectItem>
+                    <SelectItem value="replaceOne">replaceOne (write)</SelectItem>
+                    <SelectItem value="deleteOne">deleteOne (destructive)</SelectItem>
                     <SelectItem value="deleteMany">deleteMany (destructive)</SelectItem>
                     <SelectItem value="drop">drop (destructive)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              <p className="sm:col-span-3 text-xs text-muted-foreground">
+                {MONGO_OPERATION_HINTS[mongoOperation] ?? ""}
+              </p>
             </div>
           )}
 
@@ -471,6 +507,7 @@ export function QueryWorkbench({
                     <DocumentList
                       data={result.data}
                       readOnly={session.isReadOnly}
+                      dark={dark}
                       onMongoDocumentAction={onMongoDocumentAction}
                     />
                   )}
@@ -498,14 +535,15 @@ export function QueryWorkbench({
                 ) : (
                   <div className="space-y-2">
                     {history.map((item) => (
-                      <button
+                      <Button
                         key={item.id}
                         type="button"
+                        variant="outline"
                         onClick={() => {
                           onQueryTextChange(item.queryText);
                           if (item.collection) onCollectionNameChange(item.collection);
                         }}
-                        className="w-full text-left rounded-md border border-border bg-card p-3 text-sm hover:bg-muted/70 space-y-2 transition-colors"
+                        className="h-auto w-full justify-start space-y-2 p-3 text-sm"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium">{item.connectionName}</span>
@@ -522,7 +560,7 @@ export function QueryWorkbench({
                         <pre className="font-mono text-xs text-muted-foreground truncate">
                           {item.queryText}
                         </pre>
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 )}
@@ -543,10 +581,11 @@ export function QueryWorkbench({
                         key={item.id}
                         className="flex items-start justify-between gap-2 rounded-md border border-border bg-card p-3 text-sm hover:bg-muted/70 transition-colors"
                       >
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           onClick={() => onLoadSavedQuery(item)}
-                          className="min-w-0 flex-1 text-left space-y-1.5"
+                          className="h-auto min-w-0 flex-1 justify-start space-y-1.5 p-0 text-left hover:bg-transparent"
                         >
                           <div className="flex items-center gap-2">
                             <span className="font-medium truncate">{item.name}</span>
@@ -555,7 +594,7 @@ export function QueryWorkbench({
                           <pre className="font-mono text-xs text-muted-foreground truncate">
                             {item.queryText}
                           </pre>
-                        </button>
+                        </Button>
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button

@@ -235,7 +235,7 @@ export function TruncateObjectsDialog({
               <div className="font-semibold text-amber-600 dark:text-amber-400">
                 Foreign-key dependencies detected
               </div>
-              <ul className="space-y-1 text-[11px] font-mono text-foreground">
+              <ul className="space-y-1 text-xs font-mono text-foreground">
                 {deps.map((dep) => (
                   <li key={`${dep.schema}.${dep.name}`}>
                     <span className="font-semibold">

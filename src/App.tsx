@@ -1,16 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
-import {
-  Command as CommandIcon,
-  Download,
-  FilePlus2,
-  FolderOpen,
-  Menu,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Download, FilePlus2, FolderOpen, Menu, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type ConnectionInput,
@@ -33,6 +24,7 @@ import { ConnectionSidebar } from "@/components/connections/ConnectionSidebar";
 import { SafetyPill } from "@/components/connections/SafetyPill";
 import { TruncateObjectsDialog } from "@/components/explorer/TruncateObjectsDialog";
 import { DestructiveConfirmDialog } from "@/components/query/DestructiveConfirmDialog";
+import { MongoCollectionView, type MongoSubTab } from "@/components/query/MongoCollectionView";
 import { QueryWorkbench } from "@/components/query/QueryWorkbench";
 import { TableDataView } from "@/components/query/TableDataView";
 import { TableStructureView } from "@/components/query/TableStructureView";
@@ -49,6 +41,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -114,6 +107,8 @@ function defaultQueryForEngine(engine?: DatabaseEngine): string {
       return "{}";
     case "sqlite":
       return "SELECT name, type\nFROM sqlite_master\nWHERE type IN ('table', 'view')\nORDER BY name;";
+    case "mysql":
+      return "SELECT table_name, table_type\nFROM information_schema.tables\nWHERE table_schema = DATABASE()\nORDER BY table_name\nLIMIT 25;";
     default:
       return "SELECT table_schema, table_name\nFROM information_schema.tables\nWHERE table_schema = 'public'\nORDER BY table_name\nLIMIT 25;";
   }
@@ -208,6 +203,21 @@ export default function App() {
   const [newObjectColumns, setNewObjectColumns] = useState<CreateColumnDef[]>([
     { name: "id", dataType: "INTEGER", nullable: false, isPrimaryKey: true },
   ]);
+  const [newObjectCapped, setNewObjectCapped] = useState(false);
+  const [newObjectCappedSizeMb, setNewObjectCappedSizeMb] = useState("16");
+  const [newObjectMaxDocs, setNewObjectMaxDocs] = useState("");
+  const [createDbOpen, setCreateDbOpen] = useState(false);
+  const [newDbName, setNewDbName] = useState("");
+  const [newDbCollection, setNewDbCollection] = useState("");
+  const [newDbCapped, setNewDbCapped] = useState(false);
+  const [newDbCappedSizeMb, setNewDbCappedSizeMb] = useState("16");
+  const [newDbMaxDocs, setNewDbMaxDocs] = useState("");
+  const [dropDbOpen, setDropDbOpen] = useState(false);
+  const [dropDbConfirmText, setDropDbConfirmText] = useState("");
+  const [mongoViewRequest, setMongoViewRequest] = useState<{ tab: MongoSubTab; nonce: number }>({
+    tab: "documents",
+    nonce: 0,
+  });
   const [renameObjectTarget, setRenameObjectTarget] = useState<SchemaItem | null>(null);
   const [renameObjectName, setRenameObjectName] = useState("");
   const [dropObjectTarget, setDropObjectTarget] = useState<SchemaItem | null>(null);
@@ -250,6 +260,24 @@ export default function App() {
   const activeProfile = activeSession
     ? (connections.find((c) => c.id === activeSession.connectionId) ?? null)
     : null;
+
+  // Query tabs are per-session: whenever the active connection (or its
+  // engine becoming known) changes — including a session restored on
+  // startup, which bypasses the connect mutation — reset to a fresh tab
+  // whose default text matches the engine (NoSQL tabs start with "{}",
+  // never the SQL stub). User-created tabs are untouched while the
+  // session key is stable.
+  const sessionKey = `${activeSession?.connectionId ?? ""}:${activeProfile?.engine ?? ""}`;
+  const prevSessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) return;
+    const wasDisconnected = prevSessionKeyRef.current === ":";
+    prevSessionKeyRef.current = sessionKey;
+    if (wasDisconnected && !activeSession) return;
+    const initialTab = createQueryTab(1, activeProfile?.engine);
+    setQueryTabs([initialTab]);
+    setActiveTabId(initialTab.id);
+  }, [activeProfile?.engine, activeSession, sessionKey]);
 
   const schemaQuery = useQuery({
     queryKey: ["schema", activeSession?.connectionId, activeSession?.database],
@@ -341,6 +369,14 @@ export default function App() {
     },
   });
 
+  const sampleDatabaseMutation = useMutation({
+    mutationFn: () => commands.createSampleDatabase(),
+    onSuccess: async (profile) => {
+      await queryClient.invalidateQueries({ queryKey: ["connections"] });
+      await connectMutation.mutateAsync({ id: profile.id }).catch(() => undefined);
+    },
+  });
+
   const disconnectMutation = useMutation({
     mutationFn: () => commands.disconnectSession(),
     onSuccess: async () => {
@@ -411,7 +447,7 @@ export default function App() {
         activeSession &&
         vars.collection &&
         vars.refreshQuery !== undefined &&
-        ["insertOne", "replaceOne", "deleteOne"].includes(vars.mongoOperation ?? "")
+        ["insertOne", "replaceOne", "updateOne", "deleteOne"].includes(vars.mongoOperation ?? "")
       ) {
         const refreshId = crypto.randomUUID();
         activeQueryIdRef.current = refreshId;
@@ -495,7 +531,7 @@ export default function App() {
     }
   };
 
-  const handleOpenTableTab = (item: SchemaItem) => {
+  const handleOpenTableTab = (item: SchemaItem, initialSubTab: MongoSubTab = "documents") => {
     const fullName =
       item.kind === "collection" || item.schema === "main"
         ? item.name
@@ -504,6 +540,9 @@ export default function App() {
     const tabId = `table:${item.schema}.${item.name}`;
     setSelectedSchemaItem(fullName);
     setMobileSidebarOpen(false);
+    if (isCollection) {
+      setMongoViewRequest((prev) => ({ tab: initialSubTab, nonce: prev.nonce + 1 }));
+    }
     setActiveTabId(tabId);
 
     if (openingTableRef.current.has(tabId)) return;
@@ -516,13 +555,16 @@ export default function App() {
       name: item.name,
       isCollection,
       page: 0,
-      isLoading: true,
+      // Collections fetch through MongoCollectionView itself; no App-level find needed.
+      isLoading: !isCollection,
       result: null,
       fetchedAt: null,
       error: null,
     };
     setTableTabs((prev) => (prev.some((t) => t.id === tabId) ? prev : [...prev, newTab]));
-    void fetchTableTabPage(newTab, 0);
+    if (!isCollection) {
+      void fetchTableTabPage(newTab, 0);
+    }
   };
 
   const handleNewQueryTab = () => {
@@ -590,7 +632,7 @@ export default function App() {
         page: 0,
         pageSize: tablePageSize,
         timeoutMs: 15_000,
-        destructiveConfirmed: false,
+        destructiveConfirmed: operation === "deleteOne",
       });
       await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
       void fetchTableTabPage(tab, tab.page);
@@ -625,11 +667,12 @@ export default function App() {
   };
 
   const handleOpenSchemaTab = (item: SchemaItem) => {
-    const fullName =
-      item.kind === "collection" || item.schema === "main"
-        ? item.name
-        : `${item.schema}.${item.name}`;
-    const isCollection = item.kind === "collection";
+    if (item.kind === "collection") {
+      // NoSQL collections use the Compass-style Schema analysis tab, not the relational structure view.
+      handleOpenTableTab(item, "schema");
+      return;
+    }
+    const fullName = item.schema === "main" ? item.name : `${item.schema}.${item.name}`;
     const tabId = `schema:${item.schema}.${item.name}`;
     setSelectedSchemaItem(fullName);
     setMobileSidebarOpen(false);
@@ -644,7 +687,7 @@ export default function App() {
       title: `${fullName} (Schema)`,
       schema: item.schema,
       name: item.name,
-      isCollection,
+      isCollection: false,
       isLoading: true,
       columns: [],
       error: null,
@@ -683,6 +726,7 @@ export default function App() {
       selectedSchemaItem={selectedSchemaItem}
       dbColors={dbColors}
       testFeedback={testFeedback}
+      testingId={testMutation.isPending ? (testMutation.variables ?? null) : null}
       isConnecting={connectMutation.isPending}
       onSetDbColor={setDbColor}
       onDismissTestFeedback={() => setTestFeedback(null)}
@@ -717,11 +761,19 @@ export default function App() {
       onViewSchemaItem={handleOpenSchemaTab}
       onCreateSchemaObject={() => {
         setDdlError(null);
+        setNewObjectCapped(false);
+        setNewObjectCappedSizeMb("16");
+        setNewObjectMaxDocs("");
         setNewObjectName("");
         setNewObjectColumns([
           {
             name: "id",
-            dataType: activeProfile?.engine === "postgres" ? "SERIAL" : "INTEGER",
+            dataType:
+              activeProfile?.engine === "postgres"
+                ? "SERIAL"
+                : activeProfile?.engine === "mysql"
+                  ? "INT"
+                  : "INTEGER",
             nullable: false,
             isPrimaryKey: true,
           },
@@ -745,6 +797,20 @@ export default function App() {
       onTruncateDatabase={() => {
         setTruncateInitialKeys([]);
         setTruncateOpen(true);
+      }}
+      onCreateDatabase={() => {
+        setDdlError(null);
+        setNewDbName("");
+        setNewDbCollection("");
+        setNewDbCapped(false);
+        setNewDbCappedSizeMb("16");
+        setNewDbMaxDocs("");
+        setCreateDbOpen(true);
+      }}
+      onDropDatabase={() => {
+        setDdlError(null);
+        setDropDbConfirmText("");
+        setDropDbOpen(true);
       }}
       onOpenCommands={() => setPaletteOpen(true)}
       onToggleTheme={toggleDark}
@@ -1248,50 +1314,72 @@ export default function App() {
                       }}
                     />
                   ) : activeTableTab ? (
-                    <TableDataView
-                      session={activeSession}
-                      title={activeTableTab.title}
-                      page={activeTableTab.page}
-                      isLoading={activeTableTab.isLoading}
-                      result={activeTableTab.result}
-                      structure={activeTableStructureQuery.data}
-                      lastFetchedAt={activeTableTab.fetchedAt}
-                      errorMessage={activeTableTab.error}
-                      onDiagnose={() => {
-                        if (activeProfile) setDiagnosticsConnection(activeProfile);
-                      }}
-                      onEditConnection={() => {
-                        if (activeProfile) openEditDialog(activeProfile);
-                      }}
-                      onUnlockWrites={
-                        activeSession.isReadOnly
-                          ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
-                          : undefined
-                      }
-                      onFetchPage={(nextPage) => void fetchTableTabPage(activeTableTab, nextPage)}
-                      onViewSchema={() =>
-                        handleOpenSchemaTab({
-                          schema: activeTableTab.schema,
-                          name: activeTableTab.name,
-                          kind: activeTableTab.isCollection ? "collection" : "table",
-                        })
-                      }
-                      onMongoDocumentAction={(operation, actionQuery) =>
-                        void handleMongoTableAction(activeTableTab, operation, actionQuery)
-                      }
-                      onInlineSave={async (column, newValue, pkColumn, pkValue) => {
-                        await commands.updateCell({
-                          connectionId: activeSession.connectionId,
-                          schema: activeTableTab.schema,
-                          table: activeTableTab.name,
-                          column,
-                          newValue,
-                          pkColumn,
-                          pkValue,
-                        });
-                        void fetchTableTabPage(activeTableTab, activeTableTab.page);
-                      }}
-                    />
+                    activeTableTab.isCollection ? (
+                      <MongoCollectionView
+                        key={`${activeTableTab.id}:${mongoViewRequest.nonce}`}
+                        session={activeSession}
+                        collectionName={activeTableTab.name}
+                        dark={dark}
+                        variant="data"
+                        initialSubTab={mongoViewRequest.tab}
+                        onDiagnose={() => {
+                          if (activeProfile) setDiagnosticsConnection(activeProfile);
+                        }}
+                        onEditConnection={() => {
+                          if (activeProfile) openEditDialog(activeProfile);
+                        }}
+                        onUnlockWrites={
+                          activeSession.isReadOnly
+                            ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
+                            : undefined
+                        }
+                      />
+                    ) : (
+                      <TableDataView
+                        session={activeSession}
+                        title={activeTableTab.title}
+                        page={activeTableTab.page}
+                        isLoading={activeTableTab.isLoading}
+                        result={activeTableTab.result}
+                        structure={activeTableStructureQuery.data}
+                        lastFetchedAt={activeTableTab.fetchedAt}
+                        errorMessage={activeTableTab.error}
+                        onDiagnose={() => {
+                          if (activeProfile) setDiagnosticsConnection(activeProfile);
+                        }}
+                        onEditConnection={() => {
+                          if (activeProfile) openEditDialog(activeProfile);
+                        }}
+                        onUnlockWrites={
+                          activeSession.isReadOnly
+                            ? () => void unlockMutation.mutateAsync(activeSession.connectionId)
+                            : undefined
+                        }
+                        onFetchPage={(nextPage) => void fetchTableTabPage(activeTableTab, nextPage)}
+                        onViewSchema={() =>
+                          handleOpenSchemaTab({
+                            schema: activeTableTab.schema,
+                            name: activeTableTab.name,
+                            kind: activeTableTab.isCollection ? "collection" : "table",
+                          })
+                        }
+                        onMongoDocumentAction={(operation, actionQuery) =>
+                          void handleMongoTableAction(activeTableTab, operation, actionQuery)
+                        }
+                        onInlineSave={async (column, newValue, pkColumn, pkValue) => {
+                          await commands.updateCell({
+                            connectionId: activeSession.connectionId,
+                            schema: activeTableTab.schema,
+                            table: activeTableTab.name,
+                            column,
+                            newValue,
+                            pkColumn,
+                            pkValue,
+                          });
+                          void fetchTableTabPage(activeTableTab, activeTableTab.page);
+                        }}
+                      />
+                    )
                   ) : (
                     <QueryWorkbench
                       session={activeSession}
@@ -1356,6 +1444,7 @@ export default function App() {
                           queryText: actionQuery,
                           collection: activeQueryTab.collectionName,
                           mongoOperation: operation,
+                          destructiveConfirmed: operation === "deleteOne",
                           refreshQuery: activeQueryTab.queryText,
                         })
                       }
@@ -1412,29 +1501,34 @@ export default function App() {
                     <CardHeader>
                       <CardTitle className="text-xl">Start with a connection</CardTitle>
                       <CardDescription className="text-base leading-relaxed">
-                        Connect to a saved profile or create a new SQLite, PostgreSQL, or MongoDB
-                        connection.
+                        Connect to a saved profile or create a new SQLite, PostgreSQL, MySQL, or
+                        MongoDB connection. Or load the bundled sample SQLite database to explore
+                        right away.
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4 text-sm text-muted-foreground">
                       <div className="flex flex-wrap gap-3">
                         <Button size="default" onClick={openCreateDialog}>
-                          <Plus data-icon="inline-start" />
                           New Connection
+                        </Button>
+                        <Button
+                          size="default"
+                          variant="outline"
+                          disabled={sampleDatabaseMutation.isPending}
+                          onClick={() => sampleDatabaseMutation.mutate()}
+                        >
+                          {sampleDatabaseMutation.isPending
+                            ? "Loading sample…"
+                            : "Load sample database"}
                         </Button>
                         <Button
                           size="default"
                           variant="outline"
                           onClick={() => setPaletteOpen(true)}
                         >
-                          <CommandIcon data-icon="inline-start" />
                           Command Palette (Ctrl+K)
                         </Button>
                       </div>
-                      <p>
-                        Credentials are stored in <strong>Windows Credential Manager</strong>, and{" "}
-                        <code>prod</code> connections default to read-only enforced in Rust.
-                      </p>
                     </CardContent>
                   </Card>
                 </div>
@@ -1519,9 +1613,25 @@ export default function App() {
               try {
                 await commands.createSchemaObject({
                   connectionId: activeSession.connectionId,
-                  schema: activeProfile?.engine === "sqlite" ? "main" : "public",
+                  schema:
+                    activeProfile?.engine === "sqlite"
+                      ? "main"
+                      : activeProfile?.engine === "mysql"
+                        ? (activeSession?.database ?? "")
+                        : "public",
                   name: newObjectName.trim(),
                   columns: activeProfile?.engine === "mongoDb" ? [] : newObjectColumns,
+                  capped: activeProfile?.engine === "mongoDb" ? newObjectCapped : null,
+                  cappedSizeBytes:
+                    activeProfile?.engine === "mongoDb" && newObjectCapped
+                      ? (Number(newObjectCappedSizeMb) || 16) * 1024 * 1024
+                      : null,
+                  maxDocuments:
+                    activeProfile?.engine === "mongoDb" &&
+                    newObjectCapped &&
+                    newObjectMaxDocs.trim()
+                      ? Number(newObjectMaxDocs) || null
+                      : null,
                 });
                 setCreateObjectOpen(false);
                 await queryClient.invalidateQueries({ queryKey: ["schema"] });
@@ -1549,6 +1659,47 @@ export default function App() {
                 className="font-mono"
               />
             </div>
+
+            {activeProfile?.engine === "mongoDb" && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="new-object-capped"
+                    checked={newObjectCapped}
+                    onCheckedChange={(v) => setNewObjectCapped(v === true)}
+                  />
+                  <Label htmlFor="new-object-capped">Capped collection</Label>
+                </div>
+                {newObjectCapped && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-object-capped-size">Max size (MB)</Label>
+                      <Input
+                        id="new-object-capped-size"
+                        type="number"
+                        min="0.1"
+                        step="any"
+                        value={newObjectCappedSizeMb}
+                        onChange={(e) => setNewObjectCappedSizeMb(e.target.value)}
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-object-max-docs">Max documents (optional)</Label>
+                      <Input
+                        id="new-object-max-docs"
+                        type="number"
+                        min="1"
+                        value={newObjectMaxDocs}
+                        onChange={(e) => setNewObjectMaxDocs(e.target.value)}
+                        placeholder="unbounded"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {activeProfile?.engine !== "mongoDb" && (
               <div className="space-y-2">
@@ -1596,20 +1747,22 @@ export default function App() {
                         }
                         className="h-8 w-32 font-mono text-xs"
                       />
-                      <label className="flex items-center gap-1 text-xs shrink-0">
-                        <input
-                          type="checkbox"
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Checkbox
+                          id={`new-col-pk-${idx}`}
                           checked={col.isPrimaryKey}
-                          onChange={(e) =>
+                          onCheckedChange={(v) =>
                             setNewObjectColumns((prev) =>
                               prev.map((c, i) =>
-                                i === idx ? { ...c, isPrimaryKey: e.target.checked } : c,
+                                i === idx ? { ...c, isPrimaryKey: v === true } : c,
                               ),
                             )
                           }
                         />
-                        PK
-                      </label>
+                        <Label htmlFor={`new-col-pk-${idx}`} className="text-xs">
+                          PK
+                        </Label>
+                      </div>
                       {newObjectColumns.length > 1 && (
                         <Button
                           type="button"
@@ -1647,6 +1800,197 @@ export default function App() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={createDbOpen} onOpenChange={setCreateDbOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create Database</DialogTitle>
+            <DialogDescription>
+              Creates a database with its first collection, then switches to it.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!activeSession || !newDbName.trim() || !newDbCollection.trim()) return;
+              setDdlPending(true);
+              setDdlError(null);
+              try {
+                await commands.createDatabase(
+                  activeSession.connectionId,
+                  newDbName.trim(),
+                  newDbCollection.trim(),
+                  newDbCapped,
+                  newDbCapped ? (Number(newDbCappedSizeMb) || 16) * 1024 * 1024 : null,
+                  newDbMaxDocs.trim() ? Number(newDbMaxDocs) || null : null,
+                );
+                setCreateDbOpen(false);
+                await queryClient.invalidateQueries({
+                  queryKey: ["server-databases", activeSession.connectionId],
+                });
+                await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                await connectMutation.mutateAsync({
+                  id: activeSession.connectionId,
+                  database: newDbName.trim(),
+                });
+              } catch (err) {
+                setDdlError(formatError(err));
+              } finally {
+                setDdlPending(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="new-db-name">
+                Database Name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="new-db-name"
+                required
+                value={newDbName}
+                onChange={(e) => setNewDbName(e.target.value)}
+                placeholder="e.g. analytics"
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="new-db-collection">
+                Collection Name <span className="text-destructive">*</span>
+              </Label>
+              <Input
+                id="new-db-collection"
+                required
+                value={newDbCollection}
+                onChange={(e) => setNewDbCollection(e.target.value)}
+                placeholder="e.g. events"
+                className="font-mono"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="new-db-capped"
+                checked={newDbCapped}
+                onCheckedChange={(v) => setNewDbCapped(v === true)}
+              />
+              <Label htmlFor="new-db-capped">Capped collection</Label>
+            </div>
+            {newDbCapped && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="new-db-capped-size">Max size (MB)</Label>
+                  <Input
+                    id="new-db-capped-size"
+                    type="number"
+                    min="0.1"
+                    step="any"
+                    value={newDbCappedSizeMb}
+                    onChange={(e) => setNewDbCappedSizeMb(e.target.value)}
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="new-db-max-docs">Max documents (optional)</Label>
+                  <Input
+                    id="new-db-max-docs"
+                    type="number"
+                    min="1"
+                    value={newDbMaxDocs}
+                    onChange={(e) => setNewDbMaxDocs(e.target.value)}
+                    placeholder="unbounded"
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
+            {ddlError && (
+              <p role="alert" className="text-sm text-destructive">
+                {ddlError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateDbOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={ddlPending || !newDbName.trim() || !newDbCollection.trim()}
+              >
+                Create Database
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={dropDbOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDropDbOpen(false);
+            setDropDbConfirmText("");
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Drop database &ldquo;{activeSession?.database}&rdquo;?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently drops the database and all of its collections and data. You will be
+              disconnected afterwards.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="drop-db-confirm" className="text-xs">
+              Type <span className="font-mono font-semibold">{activeSession?.database}</span> to
+              confirm <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="drop-db-confirm"
+              value={dropDbConfirmText}
+              onChange={(e) => setDropDbConfirmText(e.target.value)}
+              placeholder={activeSession?.database ?? ""}
+              className="h-8 font-mono text-xs"
+            />
+          </div>
+          {ddlError && (
+            <p role="alert" className="text-sm text-destructive">
+              {ddlError}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={ddlPending || dropDbConfirmText.trim() !== (activeSession?.database ?? "")}
+              onClick={async (e) => {
+                e.preventDefault();
+                if (!activeSession) return;
+                setDdlPending(true);
+                setDdlError(null);
+                try {
+                  await commands.dropDatabase(
+                    activeSession.connectionId,
+                    activeSession.database,
+                    true,
+                  );
+                  setDropDbOpen(false);
+                  await queryClient.invalidateQueries({ queryKey: ["audit-log"] });
+                  await disconnectMutation.mutateAsync();
+                } catch (err) {
+                  setDdlError(formatError(err));
+                } finally {
+                  setDdlPending(false);
+                }
+              }}
+            >
+              Drop Database
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog
         open={Boolean(renameObjectTarget)}

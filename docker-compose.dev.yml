@@ -35,6 +35,27 @@ services:
       timeout: 5s
       retries: 10
 
+  mysql:
+    image: mysql:8.4
+    container_name: shunyadb-mysql
+    command: --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-shunya_dev_password}
+      MYSQL_DATABASE: ${MYSQL_DB:-shunyadb_dev}
+      MYSQL_USER: ${MYSQL_USER:-shunya}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-shunya_dev_password}
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/seed/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
 volumes:
   pg_data:
   mongo_data:
+  mysql_data:

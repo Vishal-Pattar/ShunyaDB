@@ -4,6 +4,8 @@ members = [
     "crates/core",
     "crates/driver-postgres",
     "crates/driver-mongo",
+    "crates/driver-mysql",
+    "crates/ssh-tunnel",
     "src-tauri",
 ]
 
@@ -60,6 +62,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 shunyadb-core = { path = "crates/core" }
 shunyadb-driver-postgres = { path = "crates/driver-postgres" }
 shunyadb-driver-mongo = { path = "crates/driver-mongo" }
+shunyadb-driver-mysql = { path = "crates/driver-mysql" }
+shunyadb-ssh-tunnel = { path = "crates/ssh-tunnel" }
 
 [profile.dev]
 debug = false

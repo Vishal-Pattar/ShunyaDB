@@ -65,7 +65,7 @@ export function SettingsPanel({
         <div className="mx-auto max-w-2xl space-y-4">
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">Appearance</CardTitle>
+              <CardTitle>Appearance</CardTitle>
               <CardDescription>Customize how ShunyaDB looks on your desktop.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -126,7 +126,7 @@ export function SettingsPanel({
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">Data &amp; Query Defaults</CardTitle>
+              <CardTitle>Data &amp; Query Defaults</CardTitle>
               <CardDescription>
                 Default pagination sizes and execution limits for tables and queries.
               </CardDescription>
@@ -202,7 +202,7 @@ export function SettingsPanel({
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">Workspace Tools</CardTitle>
+              <CardTitle>Workspace Tools</CardTitle>
               <CardDescription>
                 Quick access to audit history and keyboard commands.
               </CardDescription>
@@ -211,19 +211,19 @@ export function SettingsPanel({
               <Button type="button" size="sm" variant="outline" onClick={onOpenAuditLog}>
                 <History className="size-3.5" />
                 Open Audit Log
-                <kbd className="ml-1 text-[10px] text-muted-foreground font-mono">Ctrl+Shift+L</kbd>
+                <kbd className="ml-1 text-xs text-muted-foreground font-mono">Ctrl+Shift+L</kbd>
               </Button>
               <Button type="button" size="sm" variant="outline" onClick={onOpenCommands}>
                 <CommandIcon className="size-3.5" />
                 Command Palette
-                <kbd className="ml-1 text-[10px] text-muted-foreground font-mono">Ctrl+K</kbd>
+                <kbd className="ml-1 text-xs text-muted-foreground font-mono">Ctrl+K</kbd>
               </Button>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">Keyboard Shortcuts</CardTitle>
+              <CardTitle>Keyboard Shortcuts</CardTitle>
               <CardDescription>Industry-standard shortcuts across the workbench.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-2 sm:grid-cols-2 text-xs">
@@ -245,7 +245,7 @@ export function SettingsPanel({
               ].map(([label, shortcut]) => (
                 <div key={shortcut} className="flex items-center justify-between gap-2 py-0.5">
                   <span className="text-muted-foreground">{label}</span>
-                  <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+                  <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs">
                     {shortcut}
                   </kbd>
                 </div>

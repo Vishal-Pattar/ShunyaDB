@@ -6,6 +6,7 @@ import {
   Copy,
   Database,
   History,
+  LoaderCircle,
   Lock,
   Moon,
   MoreVertical,
@@ -26,7 +27,6 @@ import {
   type SchemaItem,
   type SessionSafetyState,
 } from "@/bindings";
-import { EngineBadge } from "@/components/EngineBadge";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { SchemaExplorer } from "@/components/explorer/SchemaExplorer";
 import { Button } from "@/components/ui/button";
@@ -126,6 +126,7 @@ interface ConnectionSidebarProps {
   selectedSchemaItem: string | null;
   dbColors: Record<string, string>;
   testFeedback: { id: string; result?: ConnectionTestResult; error?: UiError | string } | null;
+  testingId: string | null;
   isConnecting: boolean;
   onSetDbColor: (dbKey: string, color: string | null) => void;
   onDismissTestFeedback: () => void;
@@ -145,6 +146,8 @@ interface ConnectionSidebarProps {
   onDropSchemaObject: (item: SchemaItem) => void;
   onTruncateSchemaObject: (item: SchemaItem) => void;
   onTruncateDatabase: () => void;
+  onCreateDatabase: () => void;
+  onDropDatabase: () => void;
   onOpenCommands: () => void;
   onToggleTheme: () => void;
   onToggleAuditLog: () => void;
@@ -165,6 +168,7 @@ export function ConnectionSidebar({
   selectedSchemaItem,
   dbColors,
   testFeedback,
+  testingId,
   isConnecting,
   onSetDbColor,
   onDismissTestFeedback,
@@ -184,6 +188,8 @@ export function ConnectionSidebar({
   onDropSchemaObject,
   onTruncateSchemaObject,
   onTruncateDatabase,
+  onCreateDatabase,
+  onDropDatabase,
   onOpenCommands,
   onToggleTheme,
   onToggleAuditLog,
@@ -235,73 +241,107 @@ export function ConnectionSidebar({
               <h2 className="text-sm font-semibold">Databases</h2>
               <p className="text-xs text-muted-foreground">Choose a connection</p>
             </div>
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label="New connection"
-              onClick={onNewConnection}
-            >
-              <Plus />
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label="New connection"
+                  onClick={onNewConnection}
+                >
+                  <Plus />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>New connection</TooltipContent>
+            </Tooltip>
           </>
         ) : (
-          <>
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Database className="size-4 shrink-0 text-primary" />
-              {activeSession && activeConnection?.engine !== "sqlite" ? (
-                <Select
-                  value={activeSession.database}
-                  disabled={isConnecting}
-                  onValueChange={(db) => {
-                    if (db && db !== activeSession.database) {
-                      onConnect(activeSession.connectionId, db);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    aria-label="Switch database"
-                    className="h-7 min-w-0 flex-1 border-none bg-transparent px-1.5 text-xs font-mono shadow-none hover:bg-accent/60"
-                  >
-                    <SelectValue placeholder={activeSession.database} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Array.from(new Set([activeSession.database, ...(serverDbsQuery.data ?? [])]))
-                      .filter(Boolean)
-                      .map((dbName) => (
-                        <SelectItem key={dbName} value={dbName} className="text-xs font-mono">
-                          {dbName}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <h2 className="text-base font-semibold truncate">{schemaHeading}</h2>
-              )}
-            </div>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {activeSession && activeConnection?.engine !== "sqlite" ? (
+              <Select
+                value={activeSession.database}
+                disabled={isConnecting}
+                onValueChange={(db) => {
+                  if (db && db !== activeSession.database) {
+                    onConnect(activeSession.connectionId, db);
+                  }
+                }}
+              >
+                <SelectTrigger aria-label="Switch database" className="h-5 min-w-0 flex-1">
+                  <SelectValue placeholder={activeSession.database} />
+                </SelectTrigger>
+                <SelectContent>
+                  {Array.from(new Set([activeSession.database, ...(serverDbsQuery.data ?? [])]))
+                    .filter(Boolean)
+                    .map((dbName) => (
+                      <SelectItem key={dbName} value={dbName} className="text-xs font-mono">
+                        {dbName}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <h2 className="text-base font-semibold truncate">{schemaHeading}</h2>
+            )}
             {activeConnection && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="size-7 shrink-0 text-muted-foreground"
-                    aria-label="Copy database URL"
-                    onClick={() => void handleCopyUrl(activeConnection)}
-                  >
-                    {copiedId === activeConnection.id ? (
-                      <Check className="size-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="size-3.5" />
-                    )}
-                  </Button>
+                  <span className="inline-flex shrink-0">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="shrink-0 text-muted-foreground"
+                          aria-label="Database actions"
+                          disabled={isConnecting}
+                        >
+                          <MoreVertical className="size-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={(e) => {
+                            e.preventDefault();
+                            void handleCopyUrl(activeConnection);
+                          }}
+                        >
+                          {copiedId === activeConnection.id ? (
+                            <Check className="size-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="size-3.5" />
+                          )}
+                          {copiedId === activeConnection.id ? "Copied!" : "Copy database URL"}
+                        </DropdownMenuItem>
+                        {activeSession && activeConnection.engine === "mongoDb" && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              disabled={activeSession.isReadOnly}
+                              onSelect={onCreateDatabase}
+                            >
+                              <Plus className="size-3.5" />
+                              Create database
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={activeSession.isReadOnly}
+                              onSelect={onDropDatabase}
+                              className="text-destructive focus:text-destructive"
+                            >
+                              <Trash2 className="size-3.5" />
+                              Drop database
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </span>
                 </TooltipTrigger>
-                <TooltipContent>
-                  {copiedId === activeConnection.id ? "Copied!" : "Copy database URL"}
-                </TooltipContent>
+                <TooltipContent>Database actions</TooltipContent>
               </Tooltip>
             )}
-          </>
+          </div>
         )}
       </div>
 
@@ -358,109 +398,136 @@ export function ConnectionSidebar({
                         onSelect={(c) => onSetDbColor(conn.id, c)}
                       />
 
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex items-center gap-1.5">
-                            {conn.environment === "prod" && (
-                              <Lock className="size-3 text-destructive shrink-0" />
-                            )}
-                            <span title={endpoint} className="text-sm font-medium truncate">
-                              {conn.name}
-                            </span>
-                            <EngineBadge engine={conn.engine} />
-                          </div>
-
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="size-6 shrink-0 text-muted-foreground"
-                                aria-label={`Actions for ${conn.name}`}
-                              >
-                                <MoreVertical className="size-3.5" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
-                              <div className="px-2 py-1.5 space-y-1.5">
-                                <span className="text-[11px] font-medium text-muted-foreground">
-                                  Strip color
-                                </span>
-                                <div className="grid grid-cols-4 gap-1">
-                                  {DB_COLOR_OPTIONS.map((opt) => (
-                                    <button
-                                      key={opt.value}
-                                      type="button"
-                                      aria-label={`${opt.label} for ${conn.name}`}
-                                      onClick={() => onSetDbColor(conn.id, opt.value)}
-                                      className={`h-4 w-full rounded-sm ${opt.value} ${
-                                        dbColors[conn.id] === opt.value
-                                          ? "ring-2 ring-foreground ring-offset-1 ring-offset-background"
-                                          : ""
-                                      }`}
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem onClick={() => void handleCopyUrl(conn)}>
-                                <Copy className="size-3.5" />
-                                Copy URL
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => onDiagnose(conn)}>
-                                <Stethoscope className="size-3.5" />
-                                Diagnose
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => onEdit(conn)}>
-                                <Pencil className="size-3.5" />
-                                Edit Profile
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onClick={() => onDelete(conn.id)}
-                              >
-                                <Trash2 className="size-3.5" />
-                                Delete
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-
-                        <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {conn.environment === "prod" && (
+                          <Lock className="size-3 shrink-0 text-destructive" />
+                        )}
+                        <span
+                          title={endpoint}
+                          className="min-w-0 flex-1 truncate text-sm font-medium"
+                        >
+                          {conn.name}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0 text-xs"
+                          disabled={testingId === conn.id}
+                          aria-busy={testingId === conn.id}
+                          onClick={() => onTest(conn.id)}
+                        >
+                          {testingId === conn.id ? (
+                            <>
+                              <LoaderCircle
+                                data-icon="inline-start"
+                                className="size-3 animate-spin"
+                              />
+                              Testing…
+                            </>
+                          ) : (
+                            "Test"
+                          )}
+                        </Button>
+                        {isActive ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-6 px-2.5 text-[11px]"
-                            onClick={() => onTest(conn.id)}
+                            className="shrink-0 text-xs"
+                            disabled
                           >
-                            Test
+                            Connected
                           </Button>
-                          {isActive ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-6 px-2.5 text-[11px]"
-                              disabled
-                            >
-                              Connected
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="h-6 px-2.5 text-[11px]"
-                              disabled={isConnecting}
-                              onClick={() => onConnect(conn.id)}
-                            >
-                              Connect
-                            </Button>
-                          )}
-                        </div>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="shrink-0 text-xs"
+                            disabled={isConnecting}
+                            onClick={() => onConnect(conn.id)}
+                          >
+                            Connect
+                          </Button>
+                        )}
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="inline-flex shrink-0">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button
+                                    size="icon-sm"
+                                    variant="ghost"
+                                    className="size-6 shrink-0 text-muted-foreground"
+                                    aria-label={`Actions for ${conn.name}`}
+                                  >
+                                    <MoreVertical className="size-3.5" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-44">
+                                  <div className="px-2 py-1.5 space-y-1.5">
+                                    <span className="text-xs font-medium text-muted-foreground">
+                                      Strip color
+                                    </span>
+                                    <div className="grid grid-cols-4 gap-1">
+                                      {DB_COLOR_OPTIONS.map((opt) => (
+                                        <Tooltip key={opt.value}>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={`${opt.label} for ${conn.name}`}
+                                              onClick={() => onSetDbColor(conn.id, opt.value)}
+                                              className={`h-4 w-full rounded-sm ${opt.value} ${
+                                                dbColors[conn.id] === opt.value
+                                                  ? "ring-2 ring-foreground ring-offset-1 ring-offset-background"
+                                                  : ""
+                                              }`}
+                                            />
+                                          </TooltipTrigger>
+                                          <TooltipContent>{opt.label}</TooltipContent>
+                                        </Tooltip>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem onClick={() => void handleCopyUrl(conn)}>
+                                    <Copy className="size-3.5" />
+                                    Copy URL
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => onDiagnose(conn)}>
+                                    <Stethoscope className="size-3.5" />
+                                    Diagnose
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => onEdit(conn)}>
+                                    <Pencil className="size-3.5" />
+                                    Edit Profile
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    variant="destructive"
+                                    onClick={() => onDelete(conn.id)}
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>{`Actions for ${conn.name}`}</TooltipContent>
+                        </Tooltip>
                       </div>
                     </div>
+
+                    {testingId === conn.id && (
+                      <div
+                        role="progressbar"
+                        aria-label={`Testing ${conn.name}`}
+                        className="mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-muted"
+                      >
+                        <div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
+                      </div>
+                    )}
 
                     {testFeedback?.id === conn.id &&
                       (testFeedback.result ? (
@@ -471,14 +538,21 @@ export function ConnectionSidebar({
                           <span className="min-w-0 break-words">
                             {`${testFeedback.result.message} (${testFeedback.result.latencyMs}ms)`}
                           </span>
-                          <button
-                            type="button"
-                            aria-label="Dismiss test message"
-                            onClick={onDismissTestFeedback}
-                            className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
-                          >
-                            <X className="size-3" />
-                          </button>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label="Dismiss test message"
+                                onClick={onDismissTestFeedback}
+                                className="shrink-0"
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Dismiss message</TooltipContent>
+                          </Tooltip>
                         </div>
                       ) : testFeedback.error ? (
                         <ErrorAlert

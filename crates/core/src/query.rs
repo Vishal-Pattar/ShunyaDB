@@ -95,6 +95,12 @@ pub struct QueryRequest {
     pub collection: Option<String>,
     /// `MongoDB` operation (`find`, `insertOne`, `deleteMany`, `drop`, etc.).
     pub mongo_operation: Option<String>,
+    /// Optional `MongoDB` sort document JSON (`sort` option for `find`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mongo_sort: Option<String>,
+    /// Optional `MongoDB` projection document JSON (`projection` option for `find`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mongo_projection: Option<String>,
     pub page: u32,
     pub page_size: u32,
     pub timeout_ms: u32,
@@ -210,6 +216,15 @@ pub struct CreateObjectRequest {
     pub schema: Option<String>,
     pub name: String,
     pub columns: Vec<CreateColumnDef>,
+    /// `MongoDB` only: create as a capped collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capped: Option<bool>,
+    /// `MongoDB` capped size in bytes (default applied by the driver when capped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capped_size_bytes: Option<f64>,
+    /// `MongoDB` capped maximum document count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_documents: Option<f64>,
 }
 
 /// Request to rename a table, view, or MongoDB collection.
@@ -276,6 +291,39 @@ pub struct TruncateTableDependencies {
     pub schema: String,
     pub name: String,
     pub referenced_by: Vec<String>,
+}
+
+/// `MongoDB` collection statistics (`collStats`), Compass collection-header parity.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionStats {
+    pub document_count: f64,
+    pub total_size: f64,
+    pub storage_size: f64,
+    pub avg_obj_size: f64,
+    pub index_count: f64,
+    pub index_size_total: f64,
+    pub capped: bool,
+}
+
+/// One key of a `MongoDB` index (`field` + `order` such as `1`, `-1`, `text`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexKeyInfo {
+    pub field: String,
+    pub order: String,
+}
+
+/// `MongoDB` index metadata for the Compass-style Indexes tab.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexInfo {
+    pub name: String,
+    pub keys: Vec<IndexKeyInfo>,
+    pub unique: bool,
+    pub size_bytes: f64,
+    pub accesses: f64,
+    pub last_accessed_at: Option<String>,
 }
 
 /// Request to truncate one or more tables/collections.

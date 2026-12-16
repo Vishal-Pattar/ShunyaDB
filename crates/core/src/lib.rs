@@ -26,6 +26,7 @@ pub enum DatabaseEngine {
     Postgres,
     MongoDb,
     Sqlite,
+    Mysql,
 }
 
 impl DatabaseEngine {
@@ -35,6 +36,7 @@ impl DatabaseEngine {
             Self::Postgres => "postgres",
             Self::MongoDb => "mongoDb",
             Self::Sqlite => "sqlite",
+            Self::Mysql => "mysql",
         }
     }
 
@@ -43,6 +45,7 @@ impl DatabaseEngine {
             "postgres" => Ok(Self::Postgres),
             "mongoDb" => Ok(Self::MongoDb),
             "sqlite" => Ok(Self::Sqlite),
+            "mysql" => Ok(Self::Mysql),
             _ => Err(AppError::InvalidInput(format!("unknown engine: {raw}"))),
         }
     }

@@ -23,6 +23,40 @@ describe("parseConnectionUrl", () => {
     expect(res.sslMode).toBe("require");
   });
 
+  it("parses MySQL URL with ssl-mode", () => {
+    const res = parseConnectionUrl("mysql://bob:pw@db.example.com:3307/shop?ssl-mode=REQUIRED");
+    expect(res.engine).toBe("mysql");
+    expect(res.host).toBe("db.example.com");
+    expect(res.port).toBe(3307);
+    expect(res.database).toBe("shop");
+    expect(res.username).toBe("bob");
+    expect(res.sslMode).toBe("require");
+
+    const formatted = formatConnectionUrl({
+      id: "3",
+      name: "MySQL",
+      engine: "mysql",
+      host: "localhost",
+      port: 3306,
+      database: "shop",
+      username: "bob",
+      environment: "dev",
+      sslMode: "disable",
+      sshEnabled: false,
+      sshHost: "",
+      sshPort: 22,
+      sshUsername: "",
+      sshAuthType: "password",
+      sshKeyPath: "",
+      hasSshSecret: false,
+      readOnlyDefault: false,
+      hasSecret: true,
+      createdAt: "",
+      updatedAt: "",
+    });
+    expect(formatted).toBe("mysql://bob@localhost:3306/shop?ssl-mode=DISABLED");
+  });
+
   it("parses SQLite URL", () => {
     const res = parseConnectionUrl("sqlite:///K:/data/local.db");
     expect(res.engine).toBe("sqlite");
@@ -51,6 +85,13 @@ describe("parseConnectionUrl", () => {
         username: "alice",
         environment: "dev",
         sslMode: "require",
+        sshEnabled: false,
+        sshHost: "",
+        sshPort: 22,
+        sshUsername: "",
+        sshAuthType: "password",
+        sshKeyPath: "",
+        hasSshSecret: false,
         readOnlyDefault: false,
         hasSecret: true,
         createdAt: "",
@@ -68,6 +109,13 @@ describe("parseConnectionUrl", () => {
         username: "",
         environment: "dev",
         sslMode: "disable",
+        sshEnabled: false,
+        sshHost: "",
+        sshPort: 22,
+        sshUsername: "",
+        sshAuthType: "password",
+        sshKeyPath: "",
+        hasSshSecret: false,
         readOnlyDefault: false,
         hasSecret: false,
         createdAt: "",

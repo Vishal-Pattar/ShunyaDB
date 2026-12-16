@@ -14,6 +14,10 @@ const ENGINE_BADGE_STYLES: Record<DatabaseEngine, { label: string; className: st
     label: "SQLite",
     className: "border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-400",
   },
+  mysql: {
+    label: "MySQL",
+    className: "border-orange-500/35 bg-orange-500/15 text-orange-700 dark:text-orange-400",
+  },
 };
 
 export function EngineBadge({
@@ -30,7 +34,7 @@ export function EngineBadge({
   return (
     <Badge
       variant="outline"
-      className={`h-4 px-1.5 text-[10px] shrink-0 ${style.className} ${className}`}
+      className={`h-4 px-1.5 text-xs shrink-0 ${style.className} ${className}`}
     >
       {style.label}
     </Badge>

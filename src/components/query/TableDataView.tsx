@@ -139,13 +139,9 @@ export function TableDataView({
       <div className="h-11 shrink-0 border-t border-border bg-sidebar px-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-xs font-mono font-medium truncate">{title}</span>
-          <span className="text-[11px] font-mono text-muted-foreground shrink-0">
-            Page {page + 1}
-          </span>
+          <span className="text-xs font-mono text-muted-foreground shrink-0">Page {page + 1}</span>
           {elapsedMs !== null && (
-            <span className="text-[11px] font-mono text-muted-foreground shrink-0">
-              {elapsedMs}ms
-            </span>
+            <span className="text-xs font-mono text-muted-foreground shrink-0">{elapsedMs}ms</span>
           )}
         </div>
 
@@ -154,7 +150,7 @@ export function TableDataView({
             type="button"
             size="sm"
             variant="ghost"
-            className="h-7 px-2 text-[11px]"
+            className="h-7 px-2 text-xs"
             onClick={onViewSchema}
           >
             <Columns3 className="size-3" />
@@ -165,7 +161,7 @@ export function TableDataView({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[11px] text-muted-foreground"
+                className="h-7 px-2 text-xs text-muted-foreground"
                 aria-label="Refresh table"
                 disabled={isLoading}
                 onClick={() => onFetchPage(page)}
@@ -181,7 +177,7 @@ export function TableDataView({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[11px]"
+                className="h-7 px-2 text-xs"
                 onClick={() => void handleExport("csv")}
               >
                 <Download className="size-3" />
@@ -190,7 +186,7 @@ export function TableDataView({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[11px]"
+                className="h-7 px-2 text-xs"
                 onClick={() => void handleExport("json")}
               >
                 <Download className="size-3" />

@@ -82,7 +82,7 @@ export function ConnectionDiagnosticsDialog({
 
         <div className="space-y-3 py-2">
           {isRunning && (
-            <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm text-muted-foreground">
               <LoaderCircle className="size-4 animate-spin text-primary" />
               Running profile, network, TLS, and driver checks...
             </div>
@@ -91,7 +91,7 @@ export function ConnectionDiagnosticsDialog({
           {runError && (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
             >
               {runError}
             </div>
@@ -100,14 +100,14 @@ export function ConnectionDiagnosticsDialog({
           {report && (
             <>
               <div
-                className={`flex items-center justify-between gap-2 rounded-md border p-2.5 text-xs ${
+                className={`flex items-center justify-between gap-2 rounded-md border p-2.5 text-sm ${
                   report.ok
                     ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     : "border-destructive/40 bg-destructive/10 text-destructive"
                 }`}
               >
-                <span className="font-medium">{report.summary}</span>
-                <Badge variant="outline" className="font-mono text-[10px] shrink-0">
+                <span className="font-semibold">{report.summary}</span>
+                <Badge variant="outline" className="font-mono text-xs shrink-0">
                   {report.totalLatencyMs}ms
                 </Badge>
               </div>
@@ -116,7 +116,7 @@ export function ConnectionDiagnosticsDialog({
                 {report.steps.map((step) => (
                   <div
                     key={step.id}
-                    className="rounded-md border border-border bg-card/60 p-2.5 text-xs"
+                    className="rounded-md border border-border bg-card/60 p-2.5 text-sm"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2 min-w-0">
@@ -127,7 +127,7 @@ export function ConnectionDiagnosticsDialog({
                         </div>
                       </div>
                       {step.latencyMs !== null && (
-                        <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                        <span className="text-xs font-mono text-muted-foreground shrink-0">
                           {step.latencyMs}ms
                         </span>
                       )}

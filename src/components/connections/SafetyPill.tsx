@@ -55,7 +55,7 @@ export function SafetyPill({ session, onUnlockWrites, onLockWrites, isMutating }
 
   const segment = (
     <span
-      className={`flex h-full w-full items-center px-3.5 text-[11px] font-semibold whitespace-nowrap uppercase tracking-[0.04em] transition-colors duration-300 [border-radius:0_0_10px_10px/0_0_6px_6px] ${segmentClass}`}
+      className={`flex h-full w-full items-center px-3.5 text-xs font-semibold whitespace-nowrap uppercase tracking-[0.04em] transition-colors duration-300 [border-radius:0_0_10px_10px/0_0_6px_6px] ${segmentClass}`}
     >
       {segmentLabel}
     </span>

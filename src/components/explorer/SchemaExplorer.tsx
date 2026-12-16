@@ -144,43 +144,7 @@ export function SchemaExplorer({
             <Button
               size="icon"
               variant="ghost"
-              className="size-9 shrink-0"
-              aria-label={`New ${objectType === "collections" ? "collection" : "table"}`}
-              disabled={isReadOnly}
-              onClick={onCreateObject}
-            >
-              <Plus className="size-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {isReadOnly
-              ? "Read-only session"
-              : `New ${objectType === "collections" ? "collection" : "table"}`}
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-9 shrink-0"
-              aria-label={`Truncate ${objectType}`}
-              disabled={isReadOnly || items.every((i) => i.kind === "view")}
-              onClick={onTruncateDatabase}
-            >
-              <Eraser className="size-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {isReadOnly ? "Read-only session" : `Truncate ${objectType}`}
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-9 shrink-0"
+              className="shrink-0"
               aria-label="Refresh schema"
               onClick={onRefresh}
               disabled={isLoading}
@@ -190,6 +154,38 @@ export function SchemaExplorer({
           </TooltipTrigger>
           <TooltipContent>Refresh schema</TooltipContent>
         </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex shrink-0">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="shrink-0"
+                    aria-label="Object actions"
+                  >
+                    <MoreVertical />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={isReadOnly} onClick={onCreateObject}>
+                    <Plus className="size-3.5" />
+                    New {objectType === "collections" ? "collection" : "table"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={isReadOnly || items.every((i) => i.kind === "view")}
+                    onClick={onTruncateDatabase}
+                  >
+                    <Eraser className="size-3.5" />
+                    Truncate {objectType}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>Object actions</TooltipContent>
+        </Tooltip>
       </div>
 
       {isLoading && <p className="text-sm text-muted-foreground px-1">Loading schema...</p>}
@@ -197,9 +193,11 @@ export function SchemaExplorer({
       {errorMessage && (
         <div
           role="alert"
-          className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+          className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
-          {errorMessage}
+          <span className="block truncate" title={errorMessage}>
+            {errorMessage}
+          </span>
         </div>
       )}
 
@@ -243,7 +241,7 @@ export function SchemaExplorer({
                       height: `${vRow.size}px`,
                       transform: `translateY(${vRow.start}px)`,
                     }}
-                    className="flex items-center justify-between gap-2 rounded-md px-2 text-sm font-mono text-sidebar-foreground hover:bg-sidebar-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                    className="flex items-center justify-between gap-2 rounded-md px-2 text-base font-mono text-sidebar-foreground hover:bg-sidebar-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                       {node.expanded ? (
@@ -258,7 +256,7 @@ export function SchemaExplorer({
                       />
                       <span className="truncate font-medium">{node.schema}</span>
                     </span>
-                    <span className="text-[11px] text-muted-foreground shrink-0">{node.count}</span>
+                    <span className="text-xs text-muted-foreground shrink-0">{node.count}</span>
                   </button>
                 );
               }
@@ -284,7 +282,7 @@ export function SchemaExplorer({
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className={`group relative flex items-center justify-between gap-1 rounded-md pr-2 text-sm font-mono transition-colors ${
+                  className={`group relative flex items-center justify-between gap-1 rounded-md pr-2 text-base font-mono transition-colors ${
                     indented ? "pl-7" : "pl-2"
                   } ${
                     isSelected
@@ -308,7 +306,7 @@ export function SchemaExplorer({
                         className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                       >
                         <ObjectIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                        <span className="truncate">{displayLabel}</span>
+                        <span className="truncate font-medium">{displayLabel}</span>
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="right">
@@ -321,54 +319,61 @@ export function SchemaExplorer({
                         view
                       </span>
                     )}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="size-6 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 text-muted-foreground"
-                          aria-label={`Actions for ${fullName}`}
-                        >
-                          <MoreVertical className="size-3.5" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-40">
-                        <DropdownMenuItem onClick={() => onOpen(item)}>
-                          <Table2 className="size-3.5" />
-                          Open Data
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => onViewSchema(item)}>
-                          <Columns3 className="size-3.5" />
-                          View Schema
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          disabled={isReadOnly}
-                          onClick={() => onRenameObject(item)}
-                        >
-                          <Pencil className="size-3.5" />
-                          Rename
-                        </DropdownMenuItem>
-                        {item.kind !== "view" && (
-                          <DropdownMenuItem
-                            disabled={isReadOnly}
-                            onClick={() => onTruncateObject(item)}
-                          >
-                            <Eraser className="size-3.5" />
-                            Truncate
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem
-                          variant="destructive"
-                          disabled={isReadOnly}
-                          onClick={() => onDropObject(item)}
-                        >
-                          <Trash2 className="size-3.5" />
-                          Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex shrink-0">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                className="shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 text-muted-foreground"
+                                aria-label={`Actions for ${fullName}`}
+                              >
+                                <MoreVertical className="size-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-40">
+                              <DropdownMenuItem onClick={() => onOpen(item)}>
+                                <Table2 className="size-3.5" />
+                                Open Data
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => onViewSchema(item)}>
+                                <Columns3 className="size-3.5" />
+                                View Schema
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                disabled={isReadOnly}
+                                onClick={() => onRenameObject(item)}
+                              >
+                                <Pencil className="size-3.5" />
+                                Rename
+                              </DropdownMenuItem>
+                              {item.kind !== "view" && (
+                                <DropdownMenuItem
+                                  disabled={isReadOnly}
+                                  onClick={() => onTruncateObject(item)}
+                                >
+                                  <Eraser className="size-3.5" />
+                                  Truncate
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                variant="destructive"
+                                disabled={isReadOnly}
+                                onClick={() => onDropObject(item)}
+                              >
+                                <Trash2 className="size-3.5" />
+                                Delete
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>{`Actions for ${fullName}`}</TooltipContent>
+                    </Tooltip>
                   </div>
                 </div>
               );

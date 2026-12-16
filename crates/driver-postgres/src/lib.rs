@@ -16,6 +16,7 @@ use shunyadb_core::{
         validate_sql_identifier, validate_sql_type,
     },
 };
+use shunyadb_ssh_tunnel::{SshTunnel, tunnel_endpoint};
 use tokio_postgres::{Client, NoTls, Row, types::Type};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tokio_util::sync::CancellationToken;
@@ -37,7 +38,12 @@ pub const fn engine() -> DatabaseEngine {
     DatabaseEngine::Postgres
 }
 
-fn build_conn_string(profile: &ConnectionProfile, secret: Option<&str>) -> String {
+fn build_conn_string(
+    profile: &ConnectionProfile,
+    secret: Option<&str>,
+    host: &str,
+    port: u16,
+) -> String {
     if let Some(raw) = secret
         && (raw.starts_with("postgres://") || raw.starts_with("postgresql://"))
     {
@@ -45,8 +51,8 @@ fn build_conn_string(profile: &ConnectionProfile, secret: Option<&str>) -> Strin
     }
 
     let mut parts = vec![
-        format!("host={}", profile.host.trim()),
-        format!("port={}", profile.port),
+        format!("host={}", host.trim()),
+        format!("port={port}"),
         format!("dbname={}", profile.database.trim()),
     ];
     if !profile.username.trim().is_empty() {
@@ -192,8 +198,24 @@ async fn connect_with_db(
 async fn connect_client(
     profile: &ConnectionProfile,
     secret: Option<&str>,
-) -> Result<Client, AppError> {
-    let conn_str = build_conn_string(profile, secret);
+) -> Result<(Client, Option<SshTunnel>), AppError> {
+    // A postgres:// URL secret carries its own endpoint, so it cannot be
+    // routed through the loopback tunnel; warn rather than silently bypass.
+    let is_url_secret = secret
+        .is_some_and(|raw| raw.starts_with("postgres://") || raw.starts_with("postgresql://"));
+    let (tunnel, host, port) = if profile.ssh_enabled && is_url_secret {
+        tracing::warn!(
+            connection = %profile.id,
+            "SSH tunnel ignored for URL-based connection; use host/port fields to tunnel"
+        );
+        (None, profile.host.trim().to_owned(), profile.port)
+    } else {
+        match tunnel_endpoint(profile, &profile.host, profile.port).await? {
+            Some((tunnel, host, port)) => (Some(tunnel), host, port),
+            None => (None, profile.host.trim().to_owned(), profile.port),
+        }
+    };
+    let conn_str = build_conn_string(profile, secret, &host, port);
     let cfg: tokio_postgres::Config = conn_str
         .parse()
         .map_err(|e| AppError::InvalidInput(format!("invalid PostgreSQL config: {e}")))?;
@@ -205,14 +227,15 @@ async fn connect_client(
 
     let explicit_db = profile.database.trim();
     if !explicit_db.is_empty() {
-        return connect_with_db(cfg, profile.ssl_mode, explicit_db)
+        let client = connect_with_db(cfg, profile.ssl_mode, explicit_db)
             .await
-            .map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)));
+            .map_err(|e| AppError::ConnectionFailed(format_pg_error(&e)))?;
+        return Ok((client, tunnel));
     }
 
     // No default database configured: try "postgres", then fall back to the username database (libpq convention).
     match connect_with_db(cfg.clone(), profile.ssl_mode, "postgres").await {
-        Ok(client) => Ok(client),
+        Ok(client) => Ok((client, tunnel)),
         Err(first_err) => {
             let user_db = profile.username.trim();
             if first_err.as_db_error().is_some()
@@ -220,7 +243,7 @@ async fn connect_client(
                 && user_db != "postgres"
                 && let Ok(client) = connect_with_db(cfg, profile.ssl_mode, user_db).await
             {
-                return Ok(client);
+                return Ok((client, tunnel));
             }
             let prefix = if first_err.as_db_error().is_some() {
                 format!(
@@ -246,7 +269,7 @@ pub async fn list_databases(
     secret: Option<&str>,
     cancel: CancellationToken,
 ) -> Result<Vec<String>, AppError> {
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -271,7 +294,7 @@ pub async fn list_schema_items(
     secret: Option<&str>,
     cancel: CancellationToken,
 ) -> Result<Vec<SchemaItem>, AppError> {
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -313,7 +336,7 @@ pub async fn describe_table(
     table: &str,
     cancel: CancellationToken,
 ) -> Result<Vec<TableColumnInfo>, AppError> {
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -406,7 +429,7 @@ pub async fn create_table(
         "CREATE TABLE \"{schema}\".\"{name}\" ({})",
         col_defs.join(", ")
     );
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -437,7 +460,7 @@ pub async fn rename_object(
         SchemaItemKind::Table | SchemaItemKind::Collection => "TABLE",
     };
     let sql = format!("ALTER {keyword} \"{schema}\".\"{old_name}\" RENAME TO \"{new_name}\"");
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -466,7 +489,7 @@ pub async fn drop_object(
         SchemaItemKind::Table | SchemaItemKind::Collection => "TABLE",
     };
     let sql = format!("DROP {keyword} \"{schema}\".\"{name}\"");
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -498,7 +521,7 @@ pub async fn inspect_truncate_dependencies(
         validated.push((s.to_owned(), n.to_owned()));
     }
 
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -570,7 +593,7 @@ pub async fn truncate_tables(
     }
     let mode = if cascade { "CASCADE" } else { "RESTRICT" };
     let sql = format!("TRUNCATE TABLE {} {mode}", quoted.join(", "));
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -613,7 +636,7 @@ pub async fn alter_table_column(
             format!("ALTER TABLE \"{schema}\".\"{table}\" DROP COLUMN \"{col_name}\"")
         }
     };
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -636,7 +659,7 @@ pub async fn execute_query(
     cancel: CancellationToken,
 ) -> Result<RowPage, AppError> {
     let started = Instant::now();
-    let client = tokio::select! {
+    let (client, _ssh_tunnel) = tokio::select! {
         () = cancel.cancelled() => return Err(AppError::QueryCancelled),
         res = connect_client(profile, secret) => res?,
     };
@@ -795,7 +818,7 @@ pub async fn update_cell(
     let column = validate_sql_identifier(&req.column)?;
     let pk_col = validate_sql_identifier(&req.pk_column)?;
 
-    let client = connect_client(profile, secret).await?;
+    let (client, _ssh_tunnel) = connect_client(profile, secret).await?;
     let sql = format!(
         "UPDATE \"{schema}\".\"{table}\" SET \"{column}\" = $1::text WHERE \"{pk_col}\"::text = $2"
     );

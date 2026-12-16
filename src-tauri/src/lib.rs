@@ -13,10 +13,10 @@ use shunyadb_core::{
         ConnectionDiagnosticsReport, DiagnosticStepResult, DiagnosticStepStatus, diagnose_error,
     },
     query::{
-        AlterColumnAction, AlterTableColumnRequest, CellUpdateRequest, CellValue,
-        CreateObjectRequest, DropObjectRequest, ExportFormat, QueryHistoryItem, QueryRequest,
-        QueryResult, RenameObjectRequest, SaveQueryInput, SavedQuery, SchemaItem, TableColumnInfo,
-        TruncateObjectsRequest, TruncateTableDependencies, TruncateTarget,
+        AlterColumnAction, AlterTableColumnRequest, CellUpdateRequest, CellValue, CollectionStats,
+        CreateObjectRequest, DropObjectRequest, ExportFormat, IndexInfo, QueryHistoryItem,
+        QueryRequest, QueryResult, RenameObjectRequest, SaveQueryInput, SavedQuery, SchemaItem,
+        TableColumnInfo, TruncateObjectsRequest, TruncateTableDependencies, TruncateTarget,
     },
     safety::{
         SessionSafetyState, StatementKind, check_execution_allowed, classify_mongo, classify_sql,
@@ -58,9 +58,22 @@ fn get_app_info() -> Result<AppInfo, ErrorPayload> {
         engines: vec![
             shunyadb_driver_postgres::engine(),
             shunyadb_driver_mongo::engine(),
+            shunyadb_driver_mysql::engine(),
             DatabaseEngine::Sqlite,
         ],
     })
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_sample_database(
+    state: State<'_, AppState>,
+) -> Result<ConnectionProfile, ErrorPayload> {
+    let store = Arc::clone(&state.store);
+    spawn_blocking(move || store.ensure_sample_database())
+        .await
+        .map_err(|_| map_err(&AppError::Internal))?
+        .map_err(|e| map_err(&e))
 }
 
 #[tauri::command]
@@ -99,7 +112,14 @@ async fn save_connection(
             secrets.set_secret(&id, secret)?;
             has_secret = true;
         }
-        store.upsert_connection(&input, has_secret)
+        let mut has_ssh_secret = secrets.get_secret(&ssh_secret_key(&id))?.is_some();
+        if let Some(ssh_secret) = input.ssh_secret.as_deref()
+            && !ssh_secret.is_empty()
+        {
+            secrets.set_secret(&ssh_secret_key(&id), ssh_secret)?;
+            has_ssh_secret = true;
+        }
+        store.upsert_connection(&input, has_secret, has_ssh_secret)
     })
     .await
     .map_err(|_| map_err(&AppError::Internal))?
@@ -118,6 +138,7 @@ async fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(),
     let secrets = Arc::clone(&state.secrets);
     spawn_blocking(move || {
         store.delete_connection(&id)?;
+        secrets.delete_secret(&ssh_secret_key(&id))?;
         secrets.delete_secret(&id)
     })
     .await
@@ -159,6 +180,20 @@ async fn verify_driver_ping(
                 ))
             }
         }
+        DatabaseEngine::Mysql => {
+            if profile.database.trim().is_empty() {
+                let dbs = shunyadb_driver_mysql::list_databases(profile, secret, cancel).await?;
+                Ok(format!("Authenticated & listed {} database(s).", dbs.len()))
+            } else {
+                let items =
+                    shunyadb_driver_mysql::list_schema_items(profile, secret, cancel).await?;
+                Ok(format!(
+                    "Authenticated to '{}' & found {} schema object(s).",
+                    profile.database,
+                    items.len()
+                ))
+            }
+        }
         DatabaseEngine::MongoDb => {
             if profile.database.trim().is_empty() {
                 let dbs = shunyadb_driver_mongo::list_databases(profile, secret, cancel).await?;
@@ -185,7 +220,9 @@ async fn test_connection(
     let store = Arc::clone(&state.store);
     let secrets = Arc::clone(&state.secrets);
     let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+        let mut profile = store.get_connection(&id)?;
+        attach_ssh_secret(&mut profile, &*secrets)?;
+        Ok((profile, secrets.get_secret(&id)?))
     })
     .await
     .map_err(|_| map_err(&AppError::Internal))?
@@ -244,8 +281,13 @@ async fn test_connection(
                 ))),
             }
         }
-        DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
-            let addr = format!("{}:{}", profile.host.trim(), profile.port);
+        DatabaseEngine::Postgres | DatabaseEngine::MongoDb | DatabaseEngine::Mysql => {
+            let (reach_host, reach_port) = if profile.ssh_enabled {
+                (profile.ssh_host.trim(), profile.ssh_port)
+            } else {
+                (profile.host.trim(), profile.port)
+            };
+            let addr = format!("{reach_host}:{reach_port}");
             let connect_res =
                 tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await;
 
@@ -253,6 +295,7 @@ async fn test_connection(
                 DatabaseEngine::Postgres => "PostgreSQL",
                 DatabaseEngine::MongoDb => "MongoDB",
                 DatabaseEngine::Sqlite => "SQLite",
+                DatabaseEngine::Mysql => "MySQL",
             };
             match connect_res {
                 Ok(Ok(_stream)) => {}
@@ -301,7 +344,9 @@ async fn diagnose_connection(
     let store = Arc::clone(&state.store);
     let secrets = Arc::clone(&state.secrets);
     let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+        let mut profile = store.get_connection(&id)?;
+        attach_ssh_secret(&mut profile, &*secrets)?;
+        Ok((profile, secrets.get_secret(&id)?))
     })
     .await
     .map_err(|_| map_err(&AppError::Internal))?
@@ -338,7 +383,7 @@ async fn diagnose_connection(
                 });
             }
         }
-        DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
+        DatabaseEngine::Postgres | DatabaseEngine::MongoDb | DatabaseEngine::Mysql => {
             let host = profile.host.trim();
             let is_srv = secret
                 .as_deref()
@@ -418,8 +463,13 @@ async fn diagnose_connection(
                     hint: None,
                 });
             }
-            DatabaseEngine::Postgres | DatabaseEngine::MongoDb => {
-                let addr = format!("{}:{}", profile.host.trim(), profile.port);
+            DatabaseEngine::Postgres | DatabaseEngine::MongoDb | DatabaseEngine::Mysql => {
+                let (reach_host, reach_port) = if profile.ssh_enabled {
+                    (profile.ssh_host.trim(), profile.ssh_port)
+                } else {
+                    (profile.host.trim(), profile.port)
+                };
+                let addr = format!("{reach_host}:{reach_port}");
                 let tcp_res =
                     tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await;
                 let latency = u32::try_from(step_start.elapsed().as_millis()).unwrap_or(u32::MAX);
@@ -677,6 +727,18 @@ async fn list_audit_log(
         .map_err(|e| map_err(&e))
 }
 
+fn ssh_secret_key(connection_id: &str) -> String {
+    format!("{connection_id}:ssh")
+}
+
+fn attach_ssh_secret<S: SecretStore>(
+    profile: &mut ConnectionProfile,
+    secrets: &S,
+) -> Result<(), AppError> {
+    profile.ssh_secret = secrets.get_secret(&ssh_secret_key(&profile.id))?;
+    Ok(())
+}
+
 async fn load_profile_for_session(
     state: &AppState,
     connection_id: &str,
@@ -686,7 +748,9 @@ async fn load_profile_for_session(
     let id = connection_id.to_owned();
 
     let (mut profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+        let mut profile = store.get_connection(&id)?;
+        attach_ssh_secret(&mut profile, &*secrets)?;
+        Ok((profile, secrets.get_secret(&id)?))
     })
     .await
     .map_err(|_| map_err(&AppError::Internal))?
@@ -713,7 +777,9 @@ async fn list_server_databases(
     let id = connection_id.clone();
 
     let (profile, secret) = spawn_blocking(move || -> Result<_, AppError> {
-        Ok((store.get_connection(&id)?, secrets.get_secret(&id)?))
+        let mut profile = store.get_connection(&id)?;
+        attach_ssh_secret(&mut profile, &*secrets)?;
+        Ok((profile, secrets.get_secret(&id)?))
     })
     .await
     .map_err(|_| map_err(&AppError::Internal))?
@@ -725,6 +791,9 @@ async fn list_server_databases(
             DatabaseEngine::Sqlite => Ok(vec![profile.database]),
             DatabaseEngine::Postgres => {
                 shunyadb_driver_postgres::list_databases(&profile, secret.as_deref(), cancel).await
+            }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::list_databases(&profile, secret.as_deref(), cancel).await
             }
             DatabaseEngine::MongoDb => {
                 shunyadb_driver_mongo::list_databases(&profile, secret.as_deref(), cancel).await
@@ -760,6 +829,9 @@ async fn list_schema_items(
             DatabaseEngine::Postgres => {
                 shunyadb_driver_postgres::list_schema_items(&profile, secret.as_deref(), cancel)
                     .await
+            }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::list_schema_items(&profile, secret.as_deref(), cancel).await
             }
             DatabaseEngine::MongoDb => {
                 shunyadb_driver_mongo::list_collections(&profile, secret.as_deref(), cancel).await
@@ -804,6 +876,16 @@ async fn get_table_structure(
                 )
                 .await
             }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::describe_table(
+                    &profile,
+                    secret.as_deref(),
+                    &schema,
+                    &name,
+                    cancel,
+                )
+                .await
+            }
             DatabaseEngine::MongoDb => {
                 shunyadb_driver_mongo::describe_collection(
                     &profile,
@@ -819,6 +901,268 @@ async fn get_table_structure(
 
     match res {
         Ok(Ok(cols)) => Ok(cols),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+fn require_mongo(profile: &ConnectionProfile) -> Result<(), ErrorPayload> {
+    if profile.engine != DatabaseEngine::MongoDb {
+        return Err(map_err(&AppError::InvalidInput(
+            "operation is only available for MongoDB connections".to_owned(),
+        )));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn get_collection_stats(
+    state: State<'_, AppState>,
+    connection_id: String,
+    collection: String,
+) -> Result<CollectionStats, ErrorPayload> {
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        shunyadb_driver_mongo::collection_stats(&profile, secret.as_deref(), &collection, cancel)
+            .await
+    })
+    .await;
+    match res {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn list_indexes(
+    state: State<'_, AppState>,
+    connection_id: String,
+    collection: String,
+) -> Result<Vec<IndexInfo>, ErrorPayload> {
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        shunyadb_driver_mongo::list_indexes(&profile, secret.as_deref(), &collection, cancel).await
+    })
+    .await;
+    match res {
+        Ok(Ok(indexes)) => Ok(indexes),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_index(
+    state: State<'_, AppState>,
+    connection_id: String,
+    collection: String,
+    keys: String,
+    name: Option<String>,
+    unique: bool,
+) -> Result<String, ErrorPayload> {
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &connection_id, StatementKind::Write, false).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        shunyadb_driver_mongo::create_index(
+            &profile,
+            secret.as_deref(),
+            &collection,
+            &keys,
+            name.as_deref(),
+            unique,
+            cancel,
+        )
+        .await
+    })
+    .await;
+    let status = match &res {
+        Ok(Ok(_)) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Write,
+        &format!("CREATE INDEX {keys} ON {collection}"),
+        status,
+    )
+    .await;
+    match res {
+        Ok(Ok(index_name)) => Ok(index_name),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn drop_index(
+    state: State<'_, AppState>,
+    connection_id: String,
+    collection: String,
+    index_name: String,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &connection_id, StatementKind::Write, false).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        shunyadb_driver_mongo::drop_index(
+            &profile,
+            secret.as_deref(),
+            &collection,
+            &index_name,
+            cancel,
+        )
+        .await
+    })
+    .await;
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Write,
+        &format!("DROP INDEX {index_name} ON {collection}"),
+        status,
+    )
+    .await;
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::cast_possible_truncation)]
+async fn create_database(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    collection: String,
+    capped: bool,
+    capped_size_bytes: Option<f64>,
+    max_documents: Option<f64>,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) =
+        authorize_schema_mutation(&state, &connection_id, StatementKind::Write, false).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(15), async {
+        shunyadb_driver_mongo::create_database(
+            &profile,
+            secret.as_deref(),
+            &database,
+            &collection,
+            capped,
+            capped_size_bytes.map(|v| v as i64),
+            max_documents.map(|v| v as i64),
+            cancel,
+        )
+        .await
+    })
+    .await;
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Write,
+        &format!("CREATE DATABASE {database}.{collection}"),
+        status,
+    )
+    .await;
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn drop_database(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    destructive_confirmed: bool,
+) -> Result<(), ErrorPayload> {
+    let (profile, secret, active) = authorize_schema_mutation(
+        &state,
+        &connection_id,
+        StatementKind::Destructive,
+        destructive_confirmed,
+    )
+    .await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(30), async {
+        shunyadb_driver_mongo::drop_database(&profile, secret.as_deref(), &database, cancel).await
+    })
+    .await;
+    let status = match &res {
+        Ok(Ok(())) => "ok",
+        _ => "error",
+    };
+    record_ddl_audit(
+        &state,
+        &active,
+        StatementKind::Destructive,
+        &format!("DROP DATABASE {database}"),
+        status,
+    )
+    .await;
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(map_err(&e)),
+        Err(_) => Err(map_err(&AppError::QueryTimeout)),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn explain_find(
+    state: State<'_, AppState>,
+    connection_id: String,
+    collection: String,
+    filter: String,
+    sort: Option<String>,
+    projection: Option<String>,
+) -> Result<String, ErrorPayload> {
+    let (profile, secret) = load_profile_for_session(&state, &connection_id).await?;
+    require_mongo(&profile)?;
+    let cancel = CancellationToken::new();
+    let res = tokio::time::timeout(Duration::from_secs(30), async {
+        shunyadb_driver_mongo::explain_find(
+            &profile,
+            secret.as_deref(),
+            &collection,
+            &filter,
+            sort.as_deref(),
+            projection.as_deref(),
+            cancel,
+        )
+        .await
+    })
+    .await;
+    match res {
+        Ok(Ok(plan)) => Ok(plan),
         Ok(Err(e)) => Err(map_err(&e)),
         Err(_) => Err(map_err(&AppError::QueryTimeout)),
     }
@@ -844,6 +1188,16 @@ async fn dispatch_query(
             .map(QueryResult::Relational)
         }
         DatabaseEngine::Postgres => shunyadb_driver_postgres::execute_query(
+            profile,
+            secret,
+            &request.query,
+            request.page,
+            page_size,
+            cancel,
+        )
+        .await
+        .map(QueryResult::Relational),
+        DatabaseEngine::Mysql => shunyadb_driver_mysql::execute_query(
             profile,
             secret,
             &request.query,
@@ -903,7 +1257,9 @@ async fn execute_query(
     let (profile, secret) = load_profile_for_session(&state, &request.connection_id).await?;
 
     let stmt_kind = match profile.engine {
-        DatabaseEngine::Sqlite | DatabaseEngine::Postgres => classify_sql(&request.query),
+        DatabaseEngine::Sqlite | DatabaseEngine::Postgres | DatabaseEngine::Mysql => {
+            classify_sql(&request.query)
+        }
         DatabaseEngine::MongoDb => {
             classify_mongo(request.mongo_operation.as_deref().unwrap_or("find"))
         }
@@ -1065,6 +1421,9 @@ async fn update_cell(
         }
         DatabaseEngine::Postgres => {
             shunyadb_driver_postgres::update_cell(&profile, secret.as_deref(), &request).await
+        }
+        DatabaseEngine::Mysql => {
+            shunyadb_driver_mysql::update_cell(&profile, secret.as_deref(), &request).await
         }
         DatabaseEngine::MongoDb => Err(AppError::InvalidInput(
             "use MongoDB updateOne for document edits".to_owned(),
@@ -1269,6 +1628,7 @@ async fn record_ddl_audit(
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::cast_possible_truncation)]
 async fn create_schema_object(
     state: State<'_, AppState>,
     request: CreateObjectRequest,
@@ -1276,10 +1636,13 @@ async fn create_schema_object(
     let (profile, secret, active) =
         authorize_schema_mutation(&state, &request.connection_id, StatementKind::Write, false)
             .await?;
-    let schema = request
-        .schema
-        .clone()
-        .unwrap_or_else(|| "public".to_owned());
+    let schema = request.schema.clone().unwrap_or_else(|| {
+        if profile.engine == DatabaseEngine::Mysql {
+            profile.database.clone()
+        } else {
+            "public".to_owned()
+        }
+    });
     let name = request.name.clone();
     let cancel = CancellationToken::new();
     let res = tokio::time::timeout(Duration::from_secs(15), async {
@@ -1303,9 +1666,28 @@ async fn create_schema_object(
                 )
                 .await
             }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::create_table(
+                    &profile,
+                    secret.as_deref(),
+                    &schema,
+                    &name,
+                    &request.columns,
+                    cancel,
+                )
+                .await
+            }
             DatabaseEngine::MongoDb => {
-                shunyadb_driver_mongo::create_collection(&profile, secret.as_deref(), &name, cancel)
-                    .await
+                shunyadb_driver_mongo::create_collection(
+                    &profile,
+                    secret.as_deref(),
+                    &name,
+                    request.capped.unwrap_or(false),
+                    request.capped_size_bytes.map(|v| v as i64),
+                    request.max_documents.map(|v| v as i64),
+                    cancel,
+                )
+                .await
             }
         }
     })
@@ -1356,6 +1738,18 @@ async fn rename_schema_object(
             }
             DatabaseEngine::Postgres => {
                 shunyadb_driver_postgres::rename_object(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.old_name,
+                    &request.new_name,
+                    request.kind,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::rename_object(
                     &profile,
                     secret.as_deref(),
                     &request.schema,
@@ -1435,6 +1829,17 @@ async fn drop_schema_object(
                 )
                 .await
             }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::drop_object(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.name,
+                    request.kind,
+                    cancel,
+                )
+                .await
+            }
             DatabaseEngine::MongoDb => {
                 shunyadb_driver_mongo::drop_collection(
                     &profile,
@@ -1497,6 +1902,15 @@ async fn inspect_truncate_dependencies(
                 )
                 .await
             }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::inspect_truncate_dependencies(
+                    &profile,
+                    secret.as_deref(),
+                    &targets,
+                    cancel,
+                )
+                .await
+            }
             DatabaseEngine::MongoDb => Ok(Vec::new()),
         }
     })
@@ -1541,6 +1955,16 @@ async fn truncate_schema_objects(
             }
             DatabaseEngine::Postgres => {
                 shunyadb_driver_postgres::truncate_tables(
+                    &profile,
+                    secret.as_deref(),
+                    &request.targets,
+                    request.cascade,
+                    cancel,
+                )
+                .await
+            }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::truncate_tables(
                     &profile,
                     secret.as_deref(),
                     &request.targets,
@@ -1623,6 +2047,17 @@ async fn alter_table_column(
                 )
                 .await
             }
+            DatabaseEngine::Mysql => {
+                shunyadb_driver_mysql::alter_table_column(
+                    &profile,
+                    secret.as_deref(),
+                    &request.schema,
+                    &request.table,
+                    &request.operation,
+                    cancel,
+                )
+                .await
+            }
             DatabaseEngine::MongoDb => Err(AppError::InvalidInput(
                 "MongoDB collections do not have fixed SQL columns".to_owned(),
             )),
@@ -1681,6 +2116,7 @@ fn init_tracing() {
 fn build_specta() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
         get_app_info,
+        create_sample_database,
         list_connections,
         save_connection,
         delete_connection,
@@ -1701,6 +2137,13 @@ fn build_specta() -> Builder<tauri::Wry> {
         inspect_truncate_dependencies,
         truncate_schema_objects,
         alter_table_column,
+        get_collection_stats,
+        list_indexes,
+        create_index,
+        drop_index,
+        create_database,
+        drop_database,
+        explain_find,
         execute_query,
         cancel_query,
         update_cell,
@@ -1733,6 +2176,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join("shunyadb.db");
             let store = Arc::new(SqliteStore::init(db_path)?);
+            // First run (no saved connections): seed the bundled sample
+            // SQLite database so there is something to explore immediately.
+            match store.list_connections() {
+                Ok(existing) if existing.is_empty() => {
+                    if let Err(err) = store.ensure_sample_database() {
+                        tracing::warn!(error = %err, "failed to seed sample database");
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to check connections for sample seeding");
+                }
+            }
             app.manage(AppState {
                 store,
                 secrets: Arc::new(KeyringSecretStore),
@@ -1755,7 +2211,8 @@ mod tests {
     fn get_app_info_returns_expected_engines() {
         let info = get_app_info().unwrap_or_else(|e| panic!("unexpected error: {e:?}"));
         assert_eq!(info.name, "ShunyaDB");
-        assert_eq!(info.engines.len(), 3);
+        assert_eq!(info.engines.len(), 4);
+        assert!(info.engines.contains(&DatabaseEngine::Mysql));
     }
 
     #[test]

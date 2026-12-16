@@ -1,7 +1,6 @@
-import { Check, Copy, X } from "lucide-react";
+import { Check, Copy, Pencil, RotateCcw, Unlock, X } from "lucide-react";
 import { useState } from "react";
 import type { DiagnosticQuickAction } from "@/bindings";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { toUiError, type UiError } from "@/lib/errors";
 
@@ -14,19 +13,6 @@ interface ErrorAlertProps {
   onUnlockWrites?: () => void;
   onDismiss?: () => void;
 }
-
-const CATEGORY_LABELS: Record<string, string> = {
-  network: "Network",
-  tls: "TLS / SSL",
-  auth: "Auth",
-  notFound: "Not Found",
-  syntax: "Syntax",
-  permission: "Permission",
-  readOnly: "Read-Only",
-  timeout: "Timeout",
-  config: "Config",
-  unknown: "Error",
-};
 
 export function ErrorAlert({
   error,
@@ -64,25 +50,42 @@ export function ErrorAlert({
     switch (action) {
       case "retry":
         return onRetry ? (
-          <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="bg-background/80 shadow-none hover:bg-background"
+            onClick={onRetry}
+          >
+            <RotateCcw data-icon="inline-start" className="size-3.5" />
             Retry
           </Button>
         ) : null;
+      // The recommended recovery action gets the solid primary treatment so it
+      // reads clearly against the destructive tint (grey secondary muddies).
       case "runDiagnostics":
         return onDiagnose ? (
-          <Button type="button" size="xs" variant="outline" onClick={onDiagnose}>
+          <Button type="button" size="sm" onClick={onDiagnose}>
             Diagnose
           </Button>
         ) : null;
       case "editConnection":
         return onEditConnection ? (
-          <Button type="button" size="xs" variant="outline" onClick={onEditConnection}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="bg-background/80 shadow-none hover:bg-background"
+            onClick={onEditConnection}
+          >
+            <Pencil data-icon="inline-start" className="size-3.5" />
             Edit Connection
           </Button>
         ) : null;
       case "unlockWrites":
         return onUnlockWrites ? (
-          <Button type="button" size="xs" variant="outline" onClick={onUnlockWrites}>
+          <Button type="button" size="sm" onClick={onUnlockWrites}>
+            <Unlock data-icon="inline-start" className="size-3.5" />
             Unlock Writes
           </Button>
         ) : null;
@@ -92,18 +95,13 @@ export function ErrorAlert({
   return (
     <div
       role="alert"
-      className={`rounded-md border border-destructive/45 bg-destructive/10 p-3 text-xs text-foreground space-y-2 ${className}`}
+      className={`rounded-md border border-destructive/45 bg-destructive/10 p-3 text-sm text-foreground space-y-2 ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
           <span className="font-semibold text-destructive">
             {diag ? diag.title : "Operation failed"}
           </span>
-          {diag && (
-            <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-mono">
-              {CATEGORY_LABELS[diag.category] ?? diag.category}
-            </Badge>
-          )}
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -111,26 +109,32 @@ export function ErrorAlert({
             type="button"
             size="icon-xs"
             variant="ghost"
+            className="text-foreground/80 hover:bg-background/70 hover:text-foreground"
             aria-label="Copy error details"
             onClick={() => void handleCopy()}
           >
-            {copied ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+            {copied ? (
+              <Check className="size-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="size-3.5" />
+            )}
           </Button>
           {onDismiss && (
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
+              className="text-foreground/80 hover:bg-background/70 hover:text-foreground"
               aria-label="Dismiss error"
               onClick={onDismiss}
             >
-              <X className="size-3" />
+              <X className="size-3.5" />
             </Button>
           )}
         </div>
       </div>
 
-      <pre className="rounded bg-background/80 border border-destructive/25 px-2.5 py-2 text-[11px] font-mono text-foreground whitespace-pre-wrap break-words select-text leading-relaxed">
+      <pre className="rounded bg-background/80 border border-destructive/25 px-2.5 py-2 text-xs font-mono text-foreground whitespace-pre-wrap break-words select-text leading-relaxed">
         {uiErr.message}
       </pre>
 
@@ -138,7 +142,13 @@ export function ErrorAlert({
         <div className="flex flex-wrap items-center gap-2">
           {renderQuickAction(diag?.quickAction)}
           {diag?.quickAction !== "runDiagnostics" && onDiagnose && (
-            <Button type="button" size="xs" variant="ghost" onClick={onDiagnose}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="bg-background/80 shadow-none hover:bg-background"
+              onClick={onDiagnose}
+            >
               Diagnose
             </Button>
           )}
