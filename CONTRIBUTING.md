@@ -8,7 +8,7 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for full Windows setup instructio
 - Rust MSVC toolchain (`rustup`, VS Build Tools C++ workload)
 - WebView2 Runtime
 - Node.js 24 (`nvm use`) and `pnpm`
-- Docker Desktop (for local PostgreSQL & MongoDB integration testing)
+- Docker Desktop (for local PostgreSQL, MySQL, and MongoDB integration testing)
 
 ## Local Setup
 

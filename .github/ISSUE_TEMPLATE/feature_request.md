@@ -10,6 +10,7 @@ Describe the feature you'd like to see and the workflow it improves.
 
 ## Database engine(s)
 - [ ] PostgreSQL
+- [ ] MySQL / MariaDB
 - [ ] MongoDB
 - [ ] SQLite
 - [ ] General UI / Workbench

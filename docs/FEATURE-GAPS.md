@@ -16,8 +16,8 @@ DBeaver / Beekeeper Studio / TablePlus / DataGrip / MongoDB Compass feature sets
 
 ## P0 — Table-stakes gaps (Phase 7)
 
-1. **MySQL/MariaDB engine** — only Postgres/Mongo/SQLite exist; every competitor ships MySQL.
-2. **SSH tunneling** — connection dialog has SSL modes only; no tunnel host/user/key fields.
+1. **MySQL/MariaDB engine** — *implemented (`crates/driver-mysql` + Docker service; live Docker verification pending).*
+2. **SSH tunneling** — *implemented (`crates/ssh-tunnel`, password & private-key auth; known-hosts verification follow-up).*
 3. **Data import** — CSV/JSON/XLSX → table/collection with column mapping (only query-file import exists).
 4. **Full-result streamed export** — `export_query_result` currently writes only the current
    page; formats limited to CSV/JSON (add XLSX, SQL dump, Markdown, copy-as-INSERT/TSV).
