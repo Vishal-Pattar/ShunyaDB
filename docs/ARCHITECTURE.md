@@ -3,31 +3,9 @@
 ## Overview
 ShunyaDB is a local-first Windows desktop client built on **Tauri 2** (Rust backend) and **React + TypeScript + Vite** (WebView2 frontend).
 
-```mermaid
-flowchart TB
-  UI["React UI (TanStack Query, Zustand, Table + Virtual, CodeMirror 6)"]
-  IPC["Tauri IPC (src/bindings.ts via tauri-specta)"]
-  App["src-tauri (shunyadb-app: thin commands, safety guard, audit log, SQLite, keyring)"]
-  SQLite["src-tauri/src/sqlite_driver.rs (rusqlite, bundled sample DB)"]
-  SSH["crates/ssh-tunnel (loopback port forwarding)"]
-  PG["crates/driver-postgres (tokio-postgres)"]
-  MY["crates/driver-mysql (MySQL / MariaDB)"]
-  MG["crates/driver-mongo (official mongodb crate)"]
-  Core["crates/core (DatabaseDriver trait, DriverCapabilities, AppError, safety)"]
-
-  UI <--> IPC <--> App
-  App --> SQLite
-  App --> SSH
-  SSH --> PG
-  SSH --> MY
-  SSH --> MG
-  App --> PG
-  App --> MY
-  App --> MG
-  PG --> Core
-  MY --> Core
-  MG --> Core
-```
+<p align="center">
+  <img src="assets/architecture.jpg" alt="ShunyaDB Architecture" width="680" />
+</p>
 
 ## Crate Layout
 | Crate | Path | Responsibility |

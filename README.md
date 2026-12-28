@@ -34,31 +34,9 @@
 
 ## Architecture
 
-```mermaid
-flowchart TB
-  UI["React Workbench (Virtualized Grids, Editor, Dialogs)"]
-  IPC["Typed IPC Boundary (tauri-specta bindings)"]
-  App["App Service Layer (Safety Guards, Audit Log, SQLite Store, Keyring)"]
-  Tunnel["SSH Tunnel Forwarder"]
-  PG["PostgreSQL Driver"]
-  MY["MySQL / MariaDB Driver"]
-  MG["MongoDB Driver"]
-  SQ["SQLite Driver"]
-  Core["Core Crate (DatabaseDriver Trait, Capabilities, Error Model)"]
-
-  UI <--> IPC <--> App
-  App --> Tunnel
-  Tunnel --> PG
-  Tunnel --> MY
-  Tunnel --> MG
-  App --> PG
-  App --> MY
-  App --> MG
-  App --> SQ
-  PG --> Core
-  MY --> Core
-  MG --> Core
-```
+<p align="center">
+  <img src="docs/assets/architecture.jpg" alt="ShunyaDB Architecture" width="680" />
+</p>
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate breakdown, driver trait design, and error contract.
 
