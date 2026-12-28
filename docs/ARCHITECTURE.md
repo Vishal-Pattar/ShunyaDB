@@ -3,44 +3,41 @@
 ## Overview
 ShunyaDB is a local-first Windows desktop client built on **Tauri 2** (Rust backend) and **React + TypeScript + Vite** (WebView2 frontend).
 
-```text
-+-------------------------------------------------------------------+
-|  React UI (Vite + Tailwind + shadcn/ui + TanStack Table/Virtual)  |
-|  - State: TanStack Query (server/IPC), Zustand (UI)               |
-|  - Generated IPC client: src/bindings.ts (via tauri-specta)       |
-+---------------------------------+---------------------------------+
-                                  | Tauri IPC (typed commands + events)
-+---------------------------------v---------------------------------+
-|  src-tauri (shunyadb-app)                                         |
-|  - Thin Tauri commands: validate input, call services, map errors |
-|  - Production safety guard, statement classifier, audit logger    |
-|  - Local SQLite metadata & Windows Credential Manager (keyring)   |
-+----------------+---------------------------------+----------------+
-                 |                                 |
-+----------------v----------------+ +--------------v----------------+
-|  crates/driver-postgres         | |  crates/driver-mongo          |
-|  - tokio-postgres               | |  - official mongodb crate     |
-|  - Relational row/column model  | |  - Native BSON/document model |
-+----------------+----------------+ +--------------+----------------+
-                 |                                 |
-                 +----------------+----------------+
-                                  |
-                 +----------------v----------------+
-                 |  crates/core                    |
-                 |  - DatabaseDriver trait         |
-                 |  - DriverCapabilities           |
-                 |  - AppError / ErrorPayload      |
-                 |  - Shared domain & safety types |
-                 +---------------------------------+
+```mermaid
+flowchart TB
+  UI["React UI (TanStack Query, Zustand, Table + Virtual, CodeMirror 6)"]
+  IPC["Tauri IPC (src/bindings.ts via tauri-specta)"]
+  App["src-tauri (shunyadb-app: thin commands, safety guard, audit log, SQLite, keyring)"]
+  SQLite["src-tauri/src/sqlite_driver.rs (rusqlite, bundled sample DB)"]
+  SSH["crates/ssh-tunnel (loopback port forwarding)"]
+  PG["crates/driver-postgres (tokio-postgres)"]
+  MY["crates/driver-mysql (MySQL / MariaDB)"]
+  MG["crates/driver-mongo (official mongodb crate)"]
+  Core["crates/core (DatabaseDriver trait, DriverCapabilities, AppError, safety)"]
+
+  UI <--> IPC <--> App
+  App --> SQLite
+  App --> SSH
+  SSH --> PG
+  SSH --> MY
+  SSH --> MG
+  App --> PG
+  App --> MY
+  App --> MG
+  PG --> Core
+  MY --> Core
+  MG --> Core
 ```
 
 ## Crate Layout
 | Crate | Path | Responsibility |
 |---|---|---|
-| `shunyadb-core` | `crates/core` | Domain types, `DatabaseDriver` trait, `DriverCapabilities`, `AppError` / `ErrorPayload`, statement classification |
+| `shunyadb-core` | `crates/core` | Domain types, `DatabaseDriver` trait, `DriverCapabilities`, `AppError` / `ErrorPayload`, diagnostics, statement classification |
 | `shunyadb-driver-postgres` | `crates/driver-postgres` | PostgreSQL driver using `tokio-postgres` |
+| `shunyadb-driver-mysql` | `crates/driver-mysql` | MySQL / MariaDB driver |
 | `shunyadb-driver-mongo` | `crates/driver-mongo` | MongoDB driver using the official `mongodb` crate |
-| `shunyadb-app` | `src-tauri` | Tauri 2 binary, thin IPC commands, `tauri-specta` bindings export, SQLite & `keyring` integration |
+| `shunyadb-ssh-tunnel` | `crates/ssh-tunnel` | Shared SSH tunnel forwarder (password and private-key auth) for TCP database connections |
+| `shunyadb-app` | `src-tauri` | Tauri 2 binary, thin IPC commands, SQLite driver (`sqlite_driver.rs`), `tauri-specta` bindings export, local SQLite metadata & `keyring` integration |
 
 ## Driver Trait & Capability Flags
 - Each database engine implements `DatabaseDriver` in `crates/core` while preserving its own native query and result model (relational tables/rows vs. BSON/JSON documents). Documents are **never** flattened into fake SQL rows.
